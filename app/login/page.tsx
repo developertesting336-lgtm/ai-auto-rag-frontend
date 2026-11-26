@@ -6,9 +6,13 @@ import { useEffect, useState } from 'react';
 import Navbar from '../../components/Navbar';
 import Footer from '../../components/Footer';
 import { loginUser, AuthStorage } from '../../lib/api';
+import { useAppDispatch, useAppSelector } from '../../lib/store/hooks';
+import { setCredentials } from '../../lib/store/slices/authSlice';
 
 export default function LoginPage() {
   const router = useRouter();
+  const dispatch = useAppDispatch();
+  const reduxToken = useAppSelector((s) => s.auth.token);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -17,13 +21,12 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  // If already logged in, redirect straight to dashboard
+  // If already logged in (via Redux / HttpOnly refresh cookie), redirect straight to dashboard
   useEffect(() => {
-    const token = AuthStorage.getToken();
-    if (token) {
+    if (reduxToken) {
       router.push('/dashboard');
     }
-  }, [router]);
+  }, [reduxToken, router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,11 +59,8 @@ export default function LoginPage() {
 
       setSuccess('Login successful. Redirecting to workspace...');
 
-      if (res.token) {
-        AuthStorage.setToken(res.token);
-      }
-      if (res.user) {
-        AuthStorage.setUser(res.user);
+      if (res.token && res.user) {
+        dispatch(setCredentials({ user: res.user, token: res.token }));
       }
 
       setTimeout(() => {

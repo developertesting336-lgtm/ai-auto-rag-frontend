@@ -13,6 +13,8 @@ export interface User {
   name: string;
   email: string;
   role: string;
+  accountType?: 'user' | 'company_user';
+  company_id?: string;
   avatar_url?: string;
   is_active: boolean;
   created_at: string;
@@ -43,8 +45,71 @@ export interface Company {
   industry?: string;
   website?: string;
   api_key?: string;
+  myRole?: 'owner' | 'admin' | 'employee';
   created_at: string;
   updated_at: string;
+}
+
+export interface CompanyMemberTeamRef {
+  id: string;
+  name: string;
+  role_in_team?: string;
+  assigned_at?: string;
+}
+
+export interface CompanyMemberItem {
+  id: string;
+  company_id: string;
+  user_id?: string | null;
+  name?: string | null;
+  email: string;
+  role: 'owner' | 'admin' | 'employee';
+  status: 'active' | 'invited' | 'disabled';
+  teams?: CompanyMemberTeamRef[];
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface TeamMemberAssignment {
+  id: string;
+  name?: string | null;
+  email: string;
+  role: 'owner' | 'admin' | 'employee';
+  status: 'active' | 'invited' | 'disabled';
+  role_in_team?: string;
+  assigned_at?: string;
+}
+
+export interface TeamItem {
+  id: string;
+  company_id: string;
+  name: string;
+  description?: string | null;
+  created_by?: string | null;
+  members: TeamMemberAssignment[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CompanyMailItem {
+  id: string;
+  source: 'campaign' | 'inbound';
+  campaign_id?: string | null;
+  campaign_name?: string | null;
+  team_id?: string | null;
+  team_name?: string | null;
+  message_id?: string | null;
+  account_id?: string | null;
+  from_email: string;
+  from_name?: string;
+  to_email?: string;
+  subject: string;
+  snippet?: string;
+  body: string;
+  reply_status: string;
+  ai_generated_reply?: string | null;
+  ai_model_used?: string | null;
+  created_at: string;
 }
 
 export interface CompanyPolicy {
@@ -58,6 +123,7 @@ export interface CompanyPolicy {
   chunk_count?: number;
   pinecone_file_id?: string;
   status: string;
+  content?: string;
   created_at: string;
 }
 
@@ -88,9 +154,42 @@ export interface AiModelItem {
   updated_at?: string;
 }
 
+export interface UnipileAccountItem {
+  id: string;
+  company_id: string;
+  user_id?: string | null;
+  account_name: string;
+  unipile_account_id: string;
+  unipile_dsn: string;
+  api_key_hint: string;
+  status: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface ConnectedEmailItem {
+  id: string;
+  company_id: string;
+  user_id?: string | null;
+  unipile_account_ref_id?: string | null;
+  label?: string | null;
+  email_address: string;
+  provider: string;
+  unipile_account_id: string;
+  unipile_key_hint: string;
+  unipile_dsn?: string | null;
+  status: string;
+  created_at: string;
+  updated_at?: string;
+}
+
 export interface EmailCampaignItem {
   id: string;
   user_id: string;
+  company_id?: string | null;
+  team_id?: string | null;
+  connected_email_id?: string | null;
+  connected_email_address?: string | null;
   name: string;
   description?: string;
   webhook_token: string;
@@ -232,6 +331,7 @@ export async function registerUser(data: {
   try {
     const res = await fetch(`${API_BASE}/api/auth/register`, {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
       },
@@ -260,6 +360,7 @@ export async function loginUser(data: {
   try {
     const res = await fetch(`${API_BASE}/api/auth/login`, {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
       },
@@ -275,6 +376,76 @@ export async function loginUser(data: {
       success: false,
       error: err.message || 'Cannot connect to backend server. Make sure it is running on port 8000.',
     };
+  }
+}
+
+let refreshInFlight: Promise<{ token: string; user: User } | null> | null = null;
+
+/**
+ * Exchange the 3-day HttpOnly refresh cookie for a fresh 15-minute access token.
+ * Single-flight locked per tab with an 8s timeout so page hydration never hangs.
+ */
+export async function refreshAccessToken(): Promise<{ token: string; user: User } | null> {
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
+
+  refreshInFlight = (async () => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        return null;
+      }
+      const result = await res.json();
+      if (result.success && result.token && result.user) {
+        if (typeof BroadcastChannel !== 'undefined') {
+          try {
+            const ch = new BroadcastChannel('af_auth_sync');
+            ch.postMessage({ type: 'TOKEN_REFRESHED', token: result.token, user: result.user });
+            ch.close();
+          } catch {}
+        }
+        return { token: result.token, user: result.user };
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeoutId);
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
+}
+
+/**
+ * Revoke the refresh token on the backend and clear the HttpOnly cookie.
+ */
+export async function logoutUserApi(): Promise<void> {
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const ch = new BroadcastChannel('af_auth_sync');
+      ch.postMessage({ type: 'LOGOUT' });
+      ch.close();
+    } catch {}
+  }
+  try {
+    await fetch(`${API_BASE}/api/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+  } catch {
+    // Ignore network errors on logout
   }
 }
 
@@ -542,6 +713,411 @@ export async function updateCompany(
   }
 }
 
+// ==========================================
+// Company Members (RBAC) & Teams API
+// ==========================================
+
+export async function fetchCompanyMembers(
+  companyId: string,
+  token: string
+): Promise<{ success: boolean; members?: CompanyMemberItem[]; currentRole?: 'owner' | 'admin' | 'employee'; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/members`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function addCompanyMember(
+  companyId: string,
+  data: { name?: string; email: string; password: string; role: 'admin' | 'employee' },
+  token: string
+): Promise<{ success: boolean; member?: CompanyMemberItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/members`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function updateCompanyMember(
+  companyId: string,
+  memberId: string,
+  data: { name?: string; email?: string; password?: string; role?: 'admin' | 'employee'; status?: 'active' | 'disabled' | 'invited' },
+  token: string
+): Promise<{ success: boolean; member?: CompanyMemberItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/members/${memberId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function deleteCompanyMember(
+  companyId: string,
+  memberId: string,
+  token: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/members/${memberId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function fetchCompanyTeams(
+  companyId: string,
+  token: string
+): Promise<{ success: boolean; teams?: TeamItem[]; currentRole?: 'owner' | 'admin' | 'employee'; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/teams`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function fetchCompanyEmails(
+  companyId: string,
+  token: string,
+  teamId?: string
+): Promise<{ success: boolean; emails?: CompanyMailItem[]; error?: string }> {
+  try {
+    const q = teamId && teamId !== 'all' ? `?teamId=${encodeURIComponent(teamId)}` : '';
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/emails${q}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function fetchCompanyEmailById(
+  companyId: string,
+  mailId: string,
+  token: string
+): Promise<{
+  success: boolean;
+  email?: CompanyMailItem;
+  source?: 'unipile_live' | 'database';
+  unipileLive?: any;
+  unipileNote?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/emails/${mailId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function syncCompanyEmailsFromUnipile(
+  companyId: string,
+  token: string
+): Promise<{ success: boolean; syncedCount?: number; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/emails/sync`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function createCompanyTeam(
+  companyId: string,
+  data: { name: string; description?: string },
+  token: string
+): Promise<{ success: boolean; team?: TeamItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/teams`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function deleteCompanyTeam(
+  companyId: string,
+  teamId: string,
+  token: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/teams/${teamId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function assignTeamMembers(
+  companyId: string,
+  teamId: string,
+  data: { company_user_ids: string[]; role_in_team?: string },
+  token: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/teams/${teamId}/members`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function removeTeamMember(
+  companyId: string,
+  teamId: string,
+  companyUserId: string,
+  token: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/teams/${teamId}/members/${companyUserId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+// ==========================================
+// Connected Emails API (Per-Company)
+// ==========================================
+
+export async function fetchConnectedEmails(
+  companyId: string,
+  token: string
+): Promise<{ success: boolean; connectedEmails?: ConnectedEmailItem[]; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/connected-emails`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function addConnectedEmail(
+  companyId: string,
+  data: {
+    label?: string;
+    email_address: string;
+    unipile_account_ref_id?: string;
+    unipile_account_id?: string;
+    unipile_api_key?: string;
+    unipile_dsn?: string;
+  },
+  token: string
+): Promise<{ success: boolean; connectedEmail?: ConnectedEmailItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/connected-emails`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function updateConnectedEmail(
+  companyId: string,
+  emailId: string,
+  data: {
+    label?: string;
+    email_address?: string;
+    unipile_account_ref_id?: string;
+    status?: 'active' | 'disabled';
+  },
+  token: string
+): Promise<{ success: boolean; connectedEmail?: ConnectedEmailItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/connected-emails/${emailId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function deleteConnectedEmail(
+  companyId: string,
+  emailId: string,
+  token: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/connected-emails/${emailId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+// ==========================================
+// Unipile Accounts API (Per-Company)
+// ==========================================
+
+export async function fetchUnipileAccounts(
+  companyId: string,
+  token: string
+): Promise<{ success: boolean; unipileAccounts?: UnipileAccountItem[]; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/unipile-accounts`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function addUnipileAccount(
+  companyId: string,
+  data: {
+    account_name: string;
+    unipile_account_id: string;
+    unipile_dsn: string;
+    unipile_api_key: string;
+  },
+  token: string
+): Promise<{ success: boolean; unipileAccount?: UnipileAccountItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/unipile-accounts`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function updateUnipileAccount(
+  companyId: string,
+  accountId: string,
+  data: {
+    account_name?: string;
+    unipile_account_id?: string;
+    unipile_dsn?: string;
+    unipile_api_key?: string;
+    status?: 'active' | 'disabled';
+  },
+  token: string
+): Promise<{ success: boolean; unipileAccount?: UnipileAccountItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/unipile-accounts/${accountId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function testUnipileAccount(
+  companyId: string,
+  accountId: string,
+  token: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/unipile-accounts/${accountId}/test`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function deleteUnipileAccount(
+  companyId: string,
+  accountId: string,
+  token: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/unipile-accounts/${accountId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
 export async function uploadCompanyPolicy(
   data: {
     company_id: string;
@@ -668,10 +1244,13 @@ export async function deleteChatbotKey(
 export async function queryChatbot(params: {
   message: string;
   apiKey: string;
+  policyId?: string;
 }): Promise<{
   success: boolean;
   response?: string;
   company?: string;
+  policy?: string;
+  policy_id?: string;
   sources?: Array<{ title?: string; file_name?: string; score?: number }>;
   durationMs?: number;
   error?: string;
@@ -683,7 +1262,10 @@ export async function queryChatbot(params: {
         'Content-Type': 'application/json',
         'x-api-key': params.apiKey,
       },
-      body: JSON.stringify({ message: params.message }),
+      body: JSON.stringify({
+        message: params.message,
+        policy_id: params.policyId,
+      }),
     });
     return await res.json();
   } catch (err: any) {
@@ -697,6 +1279,20 @@ export async function getCompanyPolicies(
 ): Promise<{ success: boolean; policies?: CompanyPolicy[]; pineconeConfigured?: boolean; error?: string }> {
   try {
     const res = await fetch(`${API_BASE}/api/companies/${companyId}/policies`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function getCompanyPolicyContent(
+  policyId: string,
+  token: string
+): Promise<{ success: boolean; policy?: CompanyPolicy; content?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/policies/${policyId}/content`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     return await res.json();
@@ -1100,6 +1696,9 @@ export async function createCampaign(
   payload: {
     name: string;
     description?: string;
+    company_id?: string;
+    team_id?: string;
+    connected_email_id?: string;
     unipile_api_key?: string;
     unipile_account_id?: string;
     unipile_dsn?: string;
@@ -1219,34 +1818,30 @@ export async function fetchCampaignLogs(
   }
 }
 
-// Token & User localStorage helpers
+// In-memory session helper (tokens are NEVER stored in localStorage)
+let inMemoryAccessToken: string | null = null;
+let inMemoryUser: User | null = null;
+
 export const AuthStorage = {
   getToken(): string | null {
-    if (typeof window === 'undefined') return null;
-    return localStorage.getItem('auth_token');
+    return inMemoryAccessToken;
   },
   setToken(token: string) {
-    if (typeof window === 'undefined') return;
-    localStorage.setItem('auth_token', token);
+    inMemoryAccessToken = token;
   },
   getUser(): User | null {
-    if (typeof window === 'undefined') return null;
-    const str = localStorage.getItem('auth_user');
-    if (!str) return null;
-    try {
-      return JSON.parse(str);
-    } catch {
-      return null;
-    }
+    return inMemoryUser;
   },
   setUser(user: User) {
-    if (typeof window === 'undefined') return;
-    localStorage.setItem('auth_user', JSON.stringify(user));
+    inMemoryUser = user;
   },
   clear() {
-    if (typeof window === 'undefined') return;
-    localStorage.removeItem('auth_token');
-    localStorage.removeItem('auth_user');
+    inMemoryAccessToken = null;
+    inMemoryUser = null;
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('auth_token');
+      localStorage.removeItem('auth_user');
+    }
   },
 };
 

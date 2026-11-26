@@ -4,8 +4,32 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState, useRef } from 'react';
 import Link from 'next/link';
 import { toast } from '../../components/Toast';
+import { useAppDispatch, useAppSelector, useAppStore } from '../../lib/store/hooks';
+import {
+  setUser as setReduxUser,
+  setToken as setReduxToken,
+  logout as reduxLogout,
+} from '../../lib/store/slices/authSlice';
+import {
+  setCompaniesList as setReduxCompaniesList,
+  setActiveCompany as setReduxActiveCompany,
+  setPolicies as setReduxPolicies,
+  setCompanyMembers as setReduxCompanyMembers,
+  setCompanyTeams as setReduxCompanyTeams,
+  setConnectedEmails as setReduxConnectedEmails,
+  setUnipileAccounts as setReduxUnipileAccounts,
+  setCompanyMails as setReduxCompanyMails,
+  selectCurrentCompanyRole,
+  selectCanManageCompany,
+  selectMyAssignedTeams,
+} from '../../lib/store/slices/companySlice';
+import {
+  setCampaigns as setReduxCampaigns,
+  setAiModels as setReduxAiModels,
+} from '../../lib/store/slices/automationSlice';
 import {
   AuthStorage,
+  logoutUserApi,
   checkBackendHealth,
   getProfile,
   fetchApiKeys,
@@ -21,6 +45,7 @@ import {
   deleteCompany,
   uploadCompanyPolicy,
   getCompanyPolicies,
+  getCompanyPolicyContent,
   deleteCompanyPolicy,
   regenerateCompanyApiKey,
   fetchChatbotKeys,
@@ -51,6 +76,32 @@ import {
   deleteCampaign,
   simulateCampaignTrigger,
   fetchCampaignLogs,
+  fetchCompanyMembers,
+  addCompanyMember,
+  updateCompanyMember,
+  deleteCompanyMember,
+  fetchCompanyTeams,
+  fetchCompanyEmails,
+  fetchCompanyEmailById,
+  syncCompanyEmailsFromUnipile,
+  createCompanyTeam,
+  deleteCompanyTeam,
+  assignTeamMembers,
+  removeTeamMember,
+  fetchConnectedEmails,
+  addConnectedEmail,
+  updateConnectedEmail,
+  deleteConnectedEmail,
+  fetchUnipileAccounts,
+  addUnipileAccount,
+  updateUnipileAccount,
+  testUnipileAccount,
+  deleteUnipileAccount,
+  CompanyMemberItem,
+  TeamItem,
+  CompanyMailItem,
+  ConnectedEmailItem,
+  UnipileAccountItem,
   AiModelItem,
   EmailCampaignItem,
   CampaignEmailLogItem,
@@ -519,6 +570,47 @@ function IconLock({ className = '' }: { className?: string }) {
   );
 }
 
+function IconExternalLink({ className = '' }: { className?: string }) {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`shrink-0 ${className}`}
+      style={{ width: 13, height: 13, minWidth: 13, minHeight: 13 }}
+    >
+      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+      <polyline points="15 3 21 3 21 9" />
+      <line x1="10" y1="14" x2="21" y2="3" />
+    </svg>
+  );
+}
+
+function IconCode({ className = '' }: { className?: string }) {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`shrink-0 ${className}`}
+      style={{ width: 14, height: 14, minWidth: 14, minHeight: 14 }}
+    >
+      <polyline points="16 18 22 12 16 6" />
+      <polyline points="8 6 2 12 8 18" />
+    </svg>
+  );
+}
+
 function IconCpu({ className = '' }: { className?: string }) {
   return (
     <svg
@@ -600,31 +692,144 @@ function IconAlertTriangle({ className = '' }: { className?: string }) {
   );
 }
 
-type NavSection = 'overview' | 'company' | 'chatbot' | 'email' | 'models' | 'health' | 'apikeys' | 'billing' | 'settings';
+function IconUsers({ className = '' }: { className?: string }) {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`shrink-0 ${className}`}
+      style={{ width: 16, height: 16, minWidth: 16, minHeight: 16 }}
+    >
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </svg>
+  );
+}
+
+function IconLayers({ className = '' }: { className?: string }) {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`shrink-0 ${className}`}
+      style={{ width: 16, height: 16, minWidth: 16, minHeight: 16 }}
+    >
+      <polygon points="12 2 2 7 12 12 22 7 12 2" />
+      <polyline points="2 17 12 22 22 17" />
+      <polyline points="2 12 12 17 22 12" />
+    </svg>
+  );
+}
+
+type NavSection = 'overview' | 'company' | 'members' | 'teams' | 'connected-emails' | 'inbox' | 'chatbot' | 'email' | 'models' | 'health' | 'apikeys' | 'billing' | 'settings';
 
 export default function DashboardPage() {
   const router = useRouter();
+  const dispatch = useAppDispatch();
+  const store = useAppStore();
 
-  // Core state
-  const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(null);
+  // Core Redux state (Single Source of Truth — access token lives in Redux memory only)
+  const user = useAppSelector((s) => s.auth.user);
+  const token = useAppSelector((s) => s.auth.token);
+  const authInitialized = useAppSelector((s) => s.auth.initialized);
+  const setUser = (val: React.SetStateAction<User | null>) => {
+    const next = typeof val === 'function' ? val(store.getState().auth.user) : val;
+    dispatch(setReduxUser(next));
+  };
+  const setToken = (val: React.SetStateAction<string | null>) => {
+    const next = typeof val === 'function' ? val(store.getState().auth.token) : val;
+    dispatch(setReduxToken(next));
+  };
   const [loading, setLoading] = useState(true);
   const [currentSection, setCurrentSection] = useState<NavSection>('overview');
   const [health, setHealth] = useState<{ status: string; database?: any } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  // Multi-Company state
-  const [companiesList, setCompaniesList] = useState<Company[]>([]);
-  const [company, setCompany] = useState<Company | null>(null);
+  // Multi-Company Redux state
+  const companiesList = useAppSelector((s) => s.company.companiesList);
+  const company = useAppSelector((s) => s.company.activeCompany);
+  const policies = useAppSelector((s) => s.company.policies);
+  const setCompaniesList = (val: React.SetStateAction<Company[]>) => {
+    const next = typeof val === 'function' ? val(store.getState().company.companiesList) : val;
+    dispatch(setReduxCompaniesList(next));
+  };
+  const setCompany = (val: React.SetStateAction<Company | null>) => {
+    const next = typeof val === 'function' ? val(store.getState().company.activeCompany) : val;
+    dispatch(setReduxActiveCompany(next));
+  };
+  const setPolicies = (val: React.SetStateAction<CompanyPolicy[]>) => {
+    const next = typeof val === 'function' ? val(store.getState().company.policies) : val;
+    dispatch(setReduxPolicies(next));
+  };
   const [isCreatingNewCompany, setIsCreatingNewCompany] = useState(false);
   const [companyDropdownOpen, setCompanyDropdownOpen] = useState(false);
   const [chatbotCompanyDropdownOpen, setChatbotCompanyDropdownOpen] = useState(false);
-  const [policies, setPolicies] = useState<CompanyPolicy[]>([]);
   const [pineconeConfigured, setPineconeConfigured] = useState(false);
   const [companyLoading, setCompanyLoading] = useState(false);
+  const [companyToDelete, setCompanyToDelete] = useState<Company | null>(null);
+  const [deletingCompany, setDeletingCompany] = useState(false);
   const [companyForm, setCompanyForm] = useState({ name: '', industry: '', website: '', description: '' });
   const [isEditingCompany, setIsEditingCompany] = useState(false);
   const [companyFeedback, setCompanyFeedback] = useState<{ text: string; error?: boolean } | null>(null);
+
+  // Members & Teams (RBAC) Redux state
+  const companyMembers = useAppSelector((s) => s.company.members);
+  const setCompanyMembers = (val: React.SetStateAction<CompanyMemberItem[]>) => {
+    const next = typeof val === 'function' ? val(store.getState().company.members) : val;
+    dispatch(setReduxCompanyMembers(next));
+  };
+  const [loadingMembers, setLoadingMembers] = useState(false);
+  const [showAddMemberModal, setShowAddMemberModal] = useState(false);
+  const [editingMember, setEditingMember] = useState<CompanyMemberItem | null>(null);
+  const [memberForm, setMemberForm] = useState({ name: '', email: '', password: '', role: 'employee' as 'admin' | 'employee' });
+  const [showMemberPassword, setShowMemberPassword] = useState(false);
+  const [savingMember, setSavingMember] = useState(false);
+  const [memberToDelete, setMemberToDelete] = useState<CompanyMemberItem | null>(null);
+  const [deletingMember, setDeletingMember] = useState(false);
+  const [updatingMemberId, setUpdatingMemberId] = useState<string | null>(null);
+
+  const companyTeams = useAppSelector((s) => s.company.teams);
+  const setCompanyTeams = (val: React.SetStateAction<TeamItem[]>) => {
+    const next = typeof val === 'function' ? val(store.getState().company.teams) : val;
+    dispatch(setReduxCompanyTeams(next));
+  };
+  const [loadingTeams, setLoadingTeams] = useState(false);
+  const [showCreateTeamModal, setShowCreateTeamModal] = useState(false);
+  const [teamForm, setTeamForm] = useState({ name: '', description: '' });
+  const [savingTeam, setSavingTeam] = useState(false);
+  const [teamToDelete, setTeamToDelete] = useState<TeamItem | null>(null);
+  const [deletingTeam, setDeletingTeam] = useState(false);
+  const [teamForAssignment, setTeamForAssignment] = useState<TeamItem | null>(null);
+  const [selectedMemberIdsForTeam, setSelectedMemberIdsForTeam] = useState<string[]>([]);
+  const [assigningMembers, setAssigningMembers] = useState(false);
+
+  // Company Incoming Mails (Unified Team Inbox for all team members)
+  const companyMails = useAppSelector((s) => s.company.companyMails);
+  const setCompanyMails = (val: React.SetStateAction<CompanyMailItem[]>) => {
+    const next = typeof val === 'function' ? val(store.getState().company.companyMails) : val;
+    dispatch(setReduxCompanyMails(next));
+  };
+  const [loadingCompanyMails, setLoadingCompanyMails] = useState(false);
+  const [selectedCompanyMail, setSelectedCompanyMail] = useState<CompanyMailItem | null>(null);
+  const [loadingCompanyMailDetail, setLoadingCompanyMailDetail] = useState(false);
+  const [companyMailSource, setCompanyMailSource] = useState<'unipile_live' | 'database' | null>(null);
+  const [selectedInboxTeamId, setSelectedInboxTeamId] = useState<string>('all');
+  const [syncingUnipileEmails, setSyncingUnipileEmails] = useState(false);
+  const [mailSearchQuery, setMailSearchQuery] = useState('');
 
   // Policy upload state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -632,6 +837,8 @@ export default function DashboardPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [policyUploading, setPolicyUploading] = useState(false);
   const [policyFeedback, setPolicyFeedback] = useState<{ text: string; error?: boolean } | null>(null);
+  const [policyToDelete, setPolicyToDelete] = useState<CompanyPolicy | null>(null);
+  const [deletingPolicy, setDeletingPolicy] = useState(false);
 
   // Website Chatbot state
   const [copiedCompanyKey, setCopiedCompanyKey] = useState(false);
@@ -654,8 +861,23 @@ export default function DashboardPage() {
   const [deletingChatbotKey, setDeletingChatbotKey] = useState(false);
   const [showRegenKeyModal, setShowRegenKeyModal] = useState(false);
 
-  // AI Models state (Multi-Provider: Gemini, OpenAI, Claude, Groq, DeepSeek)
-  const [aiModels, setAiModels] = useState<AiModelItem[]>([]);
+  // Per-policy Embed and Chatbot states
+  const [selectedChatbotPolicyId, setSelectedChatbotPolicyId] = useState<string>('all');
+  const [selectedTesterPolicyId, setSelectedTesterPolicyId] = useState<string>('all');
+  const [policyContent, setPolicyContent] = useState<string | null>(null);
+  const [loadingPolicyContent, setLoadingPolicyContent] = useState(false);
+  const [copiedPolicyContent, setCopiedPolicyContent] = useState(false);
+  const [policyForEmbedModal, setPolicyForEmbedModal] = useState<CompanyPolicy | null>(null);
+  const [copiedPolicyEmbedCode, setCopiedPolicyEmbedCode] = useState(false);
+  const [copiedPolicyChatLink, setCopiedPolicyChatLink] = useState(false);
+  const [copiedDirectChatLink, setCopiedDirectChatLink] = useState(false);
+
+  // AI Models Redux state (Multi-Provider: Gemini, OpenAI, Claude, Groq, DeepSeek)
+  const aiModels = useAppSelector((s) => s.automation.aiModels);
+  const setAiModels = (val: React.SetStateAction<AiModelItem[]>) => {
+    const next = typeof val === 'function' ? val(store.getState().automation.aiModels) : val;
+    dispatch(setReduxAiModels(next));
+  };
   const [loadingAiModels, setLoadingAiModels] = useState(true);
   const [showAiModelModal, setShowAiModelModal] = useState(false);
   const [editingAiModel, setEditingAiModel] = useState<AiModelItem | null>(null);
@@ -672,8 +894,12 @@ export default function DashboardPage() {
   const [modelToDelete, setModelToDelete] = useState<{ id: string; name: string } | null>(null);
   const [deletingModel, setDeletingModel] = useState(false);
 
-  // Email Campaigns state (Unipile Webhook & Prompt Automation)
-  const [campaigns, setCampaigns] = useState<EmailCampaignItem[]>([]);
+  // Email Campaigns Redux state (Unipile Webhook & Prompt Automation)
+  const campaigns = useAppSelector((s) => s.automation.campaigns);
+  const setCampaigns = (val: React.SetStateAction<EmailCampaignItem[]>) => {
+    const next = typeof val === 'function' ? val(store.getState().automation.campaigns) : val;
+    dispatch(setReduxCampaigns(next));
+  };
   const [loadingCampaigns, setLoadingCampaigns] = useState(false);
   const [showCampaignModal, setShowCampaignModal] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<EmailCampaignItem | null>(null);
@@ -693,6 +919,9 @@ export default function DashboardPage() {
   const [campaignForm, setCampaignForm] = useState({
     name: '',
     description: '',
+    company_id: '',
+    team_id: '',
+    connected_email_id: '',
     unipile_api_key: '',
     unipile_account_id: '',
     unipile_dsn: '',
@@ -700,6 +929,44 @@ export default function DashboardPage() {
     ai_prompt: '',
     status: 'active',
   });
+
+  // Connected Emails & Unipile Accounts (Per-Company) Redux state
+  const connectedEmails = useAppSelector((s) => s.company.connectedEmails);
+  const setConnectedEmails = (val: React.SetStateAction<ConnectedEmailItem[]>) => {
+    const next = typeof val === 'function' ? val(store.getState().company.connectedEmails) : val;
+    dispatch(setReduxConnectedEmails(next));
+  };
+  const [loadingConnectedEmails, setLoadingConnectedEmails] = useState(false);
+  const [showAddConnectedEmailModal, setShowAddConnectedEmailModal] = useState(false);
+  const [editingConnectedEmail, setEditingConnectedEmail] = useState<ConnectedEmailItem | null>(null);
+  const [connectedEmailForm, setConnectedEmailForm] = useState({
+    label: '',
+    email_address: '',
+    unipile_account_ref_id: '',
+  });
+  const [savingConnectedEmail, setSavingConnectedEmail] = useState(false);
+  const [connectedEmailToDelete, setConnectedEmailToDelete] = useState<ConnectedEmailItem | null>(null);
+  const [deletingConnectedEmail, setDeletingConnectedEmail] = useState(false);
+
+  const unipileAccounts = useAppSelector((s) => s.company.unipileAccounts);
+  const setUnipileAccounts = (val: React.SetStateAction<UnipileAccountItem[]>) => {
+    const next = typeof val === 'function' ? val(store.getState().company.unipileAccounts) : val;
+    dispatch(setReduxUnipileAccounts(next));
+  };
+  const [loadingUnipileAccounts, setLoadingUnipileAccounts] = useState(false);
+  const [showAddUnipileAccountModal, setShowAddUnipileAccountModal] = useState(false);
+  const [editingUnipileAccount, setEditingUnipileAccount] = useState<UnipileAccountItem | null>(null);
+  const [unipileAccountForm, setUnipileAccountForm] = useState({
+    account_name: '',
+    unipile_account_id: '',
+    unipile_dsn: 'https://api.unipile.com',
+    unipile_api_key: '',
+  });
+  const [showUnipileAccountKey, setShowUnipileAccountKey] = useState(false);
+  const [savingUnipileAccount, setSavingUnipileAccount] = useState(false);
+  const [testingUnipileAccountId, setTestingUnipileAccountId] = useState<string | null>(null);
+  const [unipileAccountToDelete, setUnipileAccountToDelete] = useState<UnipileAccountItem | null>(null);
+  const [deletingUnipileAccount, setDeletingUnipileAccount] = useState(false);
   const [savingCampaign, setSavingCampaign] = useState(false);
   const [copiedCampaignWebhookId, setCopiedCampaignWebhookId] = useState<string | null>(null);
   const [showSimulateModal, setShowSimulateModal] = useState(false);
@@ -865,40 +1132,34 @@ export default function DashboardPage() {
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [passwordMessage, setPasswordMessage] = useState<{ text: string; error?: boolean } | null>(null);
 
-  useEffect(() => {
-    const currentUser = AuthStorage.getUser();
-    const storedToken = AuthStorage.getToken();
+  const dashboardLoadedRef = useRef(false);
 
-    if (!currentUser || !storedToken) {
-      router.push('/login');
+  useEffect(() => {
+    if (!authInitialized) return;
+
+    if (!user || !token) {
+      dashboardLoadedRef.current = false;
+      router.replace('/login');
       return;
     }
 
-    setUser(currentUser);
-    setNameInput(currentUser.name || '');
-    setToken(storedToken);
+    if (dashboardLoadedRef.current) {
+      return;
+    }
+    dashboardLoadedRef.current = true;
+
+    setNameInput(user.name || '');
     setLoading(false);
 
     checkBackendHealth().then((res) => setHealth(res));
 
-    getProfile(storedToken).then((res) => {
-      if (res.success && res.user) {
-        setUser(res.user);
-        setNameInput(res.user.name || '');
-        AuthStorage.setUser(res.user);
-      } else if (res.error?.includes('expired') || res.error === 'Unauthorized') {
-        AuthStorage.clear();
-        router.push('/login');
-      }
-    });
-
-    loadCompanyData(storedToken);
-    loadUnipileData(storedToken);
-    loadCampaignsData(storedToken);
-    loadAiModelsData(storedToken);
-    loadApiKeys(storedToken);
-    loadBillingData(storedToken);
-    loadHealthData(storedToken, true);
+    loadCompanyData(token);
+    loadUnipileData(token);
+    loadCampaignsData(token);
+    loadAiModelsData(token);
+    loadApiKeys(token);
+    loadBillingData(token);
+    loadHealthData(token, true);
     setPushPermission(getNotificationPermission());
 
     if (typeof window !== 'undefined') {
@@ -917,7 +1178,7 @@ export default function DashboardPage() {
         setCurrentSection('billing');
       }
     }
-  }, [router]);
+  }, [authInitialized, user, token, router]);
 
   // Background 60-second polling for real-time alerts and push dispatch
   useEffect(() => {
@@ -977,11 +1238,66 @@ export default function DashboardPage() {
       setSelectedEmbedKey(chosen.api_key || '');
       loadPolicies(chosen.id, authToken);
       loadChatbotKeys(authToken, chosen.id);
+      loadMembersAndTeams(chosen.id, authToken);
     } else {
       setCompaniesList([]);
       setCompany(null);
       setPolicies([]);
+      setCompanyMembers([]);
+      setCompanyTeams([]);
       setPineconeConfigured(Boolean(res.pineconeConfigured));
+    }
+  };
+
+  const loadMembersAndTeams = async (companyId: string, authToken: string) => {
+    setLoadingMembers(true);
+    setLoadingTeams(true);
+    setLoadingConnectedEmails(true);
+    setLoadingUnipileAccounts(true);
+    setLoadingCompanyMails(true);
+    try {
+      const [mRes, tRes, ceRes, uaRes, mailRes] = await Promise.all([
+        fetchCompanyMembers(companyId, authToken),
+        fetchCompanyTeams(companyId, authToken),
+        fetchConnectedEmails(companyId, authToken),
+        fetchUnipileAccounts(companyId, authToken),
+        fetchCompanyEmails(companyId, authToken),
+      ]);
+      if (mRes.success && mRes.members) {
+        setCompanyMembers(mRes.members);
+      } else {
+        setCompanyMembers([]);
+      }
+      if (tRes.success && tRes.teams) {
+        setCompanyTeams(tRes.teams);
+      } else {
+        setCompanyTeams([]);
+      }
+      if (ceRes.success && ceRes.connectedEmails) {
+        setConnectedEmails(ceRes.connectedEmails);
+      } else {
+        setConnectedEmails([]);
+      }
+      if (uaRes.success && uaRes.unipileAccounts) {
+        setUnipileAccounts(uaRes.unipileAccounts);
+      } else {
+        setUnipileAccounts([]);
+      }
+      if (mailRes.success && mailRes.emails) {
+        setCompanyMails(mailRes.emails);
+        setSelectedCompanyMail((prev) =>
+          prev ? (mailRes.emails!.find((e) => e.id === prev.id) || mailRes.emails![0] || null) : (mailRes.emails![0] || null)
+        );
+      } else {
+        setCompanyMails([]);
+        setSelectedCompanyMail(null);
+      }
+    } finally {
+      setLoadingMembers(false);
+      setLoadingTeams(false);
+      setLoadingConnectedEmails(false);
+      setLoadingUnipileAccounts(false);
+      setLoadingCompanyMails(false);
     }
   };
 
@@ -1018,9 +1334,12 @@ export default function DashboardPage() {
     setIsCreatingNewCompany(false);
     setCompanyDropdownOpen(false);
     setSelectedEmbedKey(selectedComp.api_key || '');
+    setSelectedChatbotPolicyId('all');
+    setSelectedTesterPolicyId('all');
     if (token) {
       loadPolicies(selectedComp.id, token);
       loadChatbotKeys(token, selectedComp.id);
+      loadMembersAndTeams(selectedComp.id, token);
     }
     setChatMessages([
       {
@@ -1030,6 +1349,495 @@ export default function DashboardPage() {
     ]);
   };
 
+  // Derived company role & RBAC permission helpers via memoized Redux selectors
+  const currentCompanyRole = useAppSelector(selectCurrentCompanyRole);
+  const canManageCompany = useAppSelector(selectCanManageCompany);
+  const myAssignedTeams = useAppSelector(selectMyAssignedTeams);
+
+  const handleSaveMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !company) return;
+    if (!memberForm.email.trim() || (!editingMember && !memberForm.password.trim())) {
+      toast.error('Email and password are required.');
+      return;
+    }
+    if (memberForm.password.trim() && memberForm.password.length < 6) {
+      toast.error('Password must be at least 6 characters.');
+      return;
+    }
+
+    setSavingMember(true);
+    try {
+      if (editingMember) {
+        const res = await updateCompanyMember(
+          company.id,
+          editingMember.id,
+          {
+            name: memberForm.name.trim(),
+            email: memberForm.email.trim(),
+            role: memberForm.role,
+            ...(memberForm.password.trim() ? { password: memberForm.password } : {}),
+          },
+          token
+        );
+        if (res.success && res.member) {
+          toast.success(res.message || 'Member updated successfully.');
+          setCompanyMembers((prev) =>
+            prev.map((m) => (m.id === editingMember.id ? { ...m, ...res.member! } : m))
+          );
+          setEditingMember(null);
+          setMemberForm({ name: '', email: '', password: '', role: 'employee' });
+          setShowAddMemberModal(false);
+          await loadMembersAndTeams(company.id, token);
+        } else {
+          toast.error(res.error || 'Failed to update member.');
+        }
+      } else {
+        const res = await addCompanyMember(
+          company.id,
+          {
+            name: memberForm.name.trim() || undefined,
+            email: memberForm.email.trim(),
+            password: memberForm.password,
+            role: memberForm.role,
+          },
+          token
+        );
+        if (res.success && res.member) {
+          toast.success(res.message || 'Member added successfully.');
+          setCompanyMembers((prev) => [res.member!, ...prev]);
+          setMemberForm({ name: '', email: '', password: '', role: 'employee' });
+          setShowAddMemberModal(false);
+        } else {
+          toast.error(res.error || 'Failed to add member.');
+        }
+      }
+    } finally {
+      setSavingMember(false);
+    }
+  };
+
+  const handleUpdateMemberRole = async (member: CompanyMemberItem, newRole: 'admin' | 'employee') => {
+    if (!token || !company || member.role === newRole) return;
+    setUpdatingMemberId(member.id);
+    try {
+      const res = await updateCompanyMember(company.id, member.id, { role: newRole }, token);
+      if (res.success && res.member) {
+        toast.success(`Updated ${member.email} to ${newRole}.`);
+        setCompanyMembers((prev) =>
+          prev.map((m) => (m.id === member.id ? { ...m, role: res.member!.role } : m))
+        );
+      } else {
+        toast.error(res.error || 'Failed to update role.');
+      }
+    } finally {
+      setUpdatingMemberId(null);
+    }
+  };
+
+  const handleToggleMemberStatus = async (member: CompanyMemberItem) => {
+    if (!token || !company) return;
+    const nextStatus = member.status === 'disabled' ? 'active' : 'disabled';
+    setUpdatingMemberId(member.id);
+    try {
+      const res = await updateCompanyMember(company.id, member.id, { status: nextStatus }, token);
+      if (res.success && res.member) {
+        toast.success(`Member ${member.email} is now ${nextStatus}.`);
+        setCompanyMembers((prev) =>
+          prev.map((m) => (m.id === member.id ? { ...m, status: res.member!.status } : m))
+        );
+      } else {
+        toast.error(res.error || 'Failed to update member status.');
+      }
+    } finally {
+      setUpdatingMemberId(null);
+    }
+  };
+
+  const handleConfirmDeleteMember = async () => {
+    if (!token || !company || !memberToDelete) return;
+    setDeletingMember(true);
+    try {
+      const res = await deleteCompanyMember(company.id, memberToDelete.id, token);
+      if (res.success) {
+        toast.success(res.message || 'Member removed.');
+        setCompanyMembers((prev) => prev.filter((m) => m.id !== memberToDelete.id));
+        setCompanyTeams((prev) =>
+          prev.map((t) => ({
+            ...t,
+            members: t.members.filter((m) => m.id !== memberToDelete.id),
+          }))
+        );
+        setMemberToDelete(null);
+      } else {
+        toast.error(res.error || 'Failed to remove member.');
+      }
+    } finally {
+      setDeletingMember(false);
+    }
+  };
+
+  const handleCreateTeam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !company || !teamForm.name.trim()) return;
+    setSavingTeam(true);
+    try {
+      const res = await createCompanyTeam(
+        company.id,
+        { name: teamForm.name.trim(), description: teamForm.description.trim() },
+        token
+      );
+      if (res.success && res.team) {
+        toast.success(res.message || 'Team created.');
+        setCompanyTeams((prev) => [res.team!, ...prev]);
+        setTeamForm({ name: '', description: '' });
+        setShowCreateTeamModal(false);
+      } else {
+        toast.error(res.error || 'Failed to create team.');
+      }
+    } finally {
+      setSavingTeam(false);
+    }
+  };
+
+  const handleConfirmDeleteTeam = async () => {
+    if (!token || !company || !teamToDelete) return;
+    setDeletingTeam(true);
+    try {
+      const res = await deleteCompanyTeam(company.id, teamToDelete.id, token);
+      if (res.success) {
+        toast.success(res.message || 'Team deleted.');
+        setCompanyTeams((prev) => prev.filter((t) => t.id !== teamToDelete.id));
+        await loadMembersAndTeams(company.id, token);
+        setTeamToDelete(null);
+      } else {
+        toast.error(res.error || 'Failed to delete team.');
+      }
+    } finally {
+      setDeletingTeam(false);
+    }
+  };
+
+  const handleOpenAssignMembersModal = (team: TeamItem) => {
+    setTeamForAssignment(team);
+    setSelectedMemberIdsForTeam([]);
+  };
+
+  const handleSaveTeamAssignments = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !company || !teamForAssignment || selectedMemberIdsForTeam.length === 0) return;
+    setAssigningMembers(true);
+    try {
+      const res = await assignTeamMembers(
+        company.id,
+        teamForAssignment.id,
+        { company_user_ids: selectedMemberIdsForTeam },
+        token
+      );
+      if (res.success) {
+        toast.success(res.message || 'Members assigned to team.');
+        setTeamForAssignment(null);
+        setSelectedMemberIdsForTeam([]);
+        await loadMembersAndTeams(company.id, token);
+      } else {
+        toast.error(res.error || 'Failed to assign members.');
+      }
+    } finally {
+      setAssigningMembers(false);
+    }
+  };
+
+  const handleOpenCompanyMail = async (mail: CompanyMailItem) => {
+    setSelectedCompanyMail(mail);
+    setCompanyMailSource(null);
+    if (!token || !company) return;
+
+    setLoadingCompanyMailDetail(true);
+    try {
+      const res = await fetchCompanyEmailById(company.id, mail.id, token);
+      if (res.success && res.email) {
+        setSelectedCompanyMail(res.email);
+        setCompanyMailSource(res.source || 'database');
+      }
+    } finally {
+      setLoadingCompanyMailDetail(false);
+    }
+  };
+
+  const handleSyncUnipileEmails = async () => {
+    if (!token || !company) return;
+    setSyncingUnipileEmails(true);
+    try {
+      const res = await syncCompanyEmailsFromUnipile(company.id, token);
+      if (res.success) {
+        toast.success(res.message || 'Synced emails from Unipile.');
+        await loadMembersAndTeams(company.id, token);
+      } else {
+        toast.error(res.error || 'Failed to sync emails from Unipile.');
+      }
+    } finally {
+      setSyncingUnipileEmails(false);
+    }
+  };
+
+  const handleRemoveMemberFromTeam = async (teamId: string, companyUserId: string) => {
+    if (!token || !company) return;
+    const res = await removeTeamMember(company.id, teamId, companyUserId, token);
+    if (res.success) {
+      toast.success('Member removed from team.');
+      await loadMembersAndTeams(company.id, token);
+    } else {
+      toast.error(res.error || 'Failed to remove member from team.');
+    }
+  };
+
+  const handleSaveUnipileAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !company) return;
+    if (
+      !unipileAccountForm.account_name.trim() ||
+      !unipileAccountForm.unipile_account_id.trim() ||
+      !unipileAccountForm.unipile_dsn.trim() ||
+      (!editingUnipileAccount && !unipileAccountForm.unipile_api_key.trim())
+    ) {
+      toast.error('Account name, Unipile Account ID, DSN URL, and API Key are required.');
+      return;
+    }
+
+    setSavingUnipileAccount(true);
+    try {
+      if (editingUnipileAccount) {
+        const res = await updateUnipileAccount(
+          company.id,
+          editingUnipileAccount.id,
+          {
+            account_name: unipileAccountForm.account_name.trim(),
+            unipile_account_id: unipileAccountForm.unipile_account_id.trim(),
+            unipile_dsn: unipileAccountForm.unipile_dsn.trim(),
+            ...(unipileAccountForm.unipile_api_key.trim()
+              ? { unipile_api_key: unipileAccountForm.unipile_api_key.trim() }
+              : {}),
+          },
+          token
+        );
+        if (res.success && res.unipileAccount) {
+          toast.success(res.message || 'Unipile account updated.');
+          setShowAddUnipileAccountModal(false);
+          setEditingUnipileAccount(null);
+          await loadMembersAndTeams(company.id, token);
+        } else {
+          toast.error(res.error || 'Failed to update Unipile account.');
+        }
+      } else {
+        const res = await addUnipileAccount(
+          company.id,
+          {
+            account_name: unipileAccountForm.account_name.trim(),
+            unipile_account_id: unipileAccountForm.unipile_account_id.trim(),
+            unipile_dsn: unipileAccountForm.unipile_dsn.trim(),
+            unipile_api_key: unipileAccountForm.unipile_api_key.trim(),
+          },
+          token
+        );
+        if (res.success && res.unipileAccount) {
+          toast.success(res.message || 'Unipile account saved.');
+          setUnipileAccounts((prev) => [res.unipileAccount!, ...prev]);
+          setUnipileAccountForm({
+            account_name: '',
+            unipile_account_id: '',
+            unipile_dsn: 'https://api.unipile.com',
+            unipile_api_key: '',
+          });
+          setShowAddUnipileAccountModal(false);
+        } else {
+          toast.error(res.error || 'Failed to add Unipile account.');
+        }
+      }
+    } finally {
+      setSavingUnipileAccount(false);
+    }
+  };
+
+  const handleTestUnipileAccount = async (accountId: string) => {
+    if (!token || !company) return;
+    setTestingUnipileAccountId(accountId);
+    try {
+      const res = await testUnipileAccount(company.id, accountId, token);
+      if (res.success) {
+        toast.success(res.message || 'Unipile connection verified!');
+      } else {
+        toast.error(res.error || 'Unipile connection test failed.');
+      }
+    } finally {
+      setTestingUnipileAccountId(null);
+    }
+  };
+
+  const handleConfirmDeleteUnipileAccount = async () => {
+    if (!token || !company || !unipileAccountToDelete) return;
+    setDeletingUnipileAccount(true);
+    try {
+      const res = await deleteUnipileAccount(company.id, unipileAccountToDelete.id, token);
+      if (res.success) {
+        toast.success(res.message || 'Unipile account removed.');
+        setUnipileAccounts((prev) => prev.filter((a) => a.id !== unipileAccountToDelete.id));
+        setUnipileAccountToDelete(null);
+      } else {
+        toast.error(res.error || 'Failed to remove Unipile account.');
+      }
+    } finally {
+      setDeletingUnipileAccount(false);
+    }
+  };
+
+  const handleSaveConnectedEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !company) return;
+    const resolvedRefId = connectedEmailForm.unipile_account_ref_id || unipileAccounts[0]?.id || '';
+    if (!connectedEmailForm.email_address.trim() || !resolvedRefId) {
+      toast.error('Email address and a linked Unipile account are required.');
+      return;
+    }
+
+    setSavingConnectedEmail(true);
+    try {
+      if (editingConnectedEmail) {
+        const res = await updateConnectedEmail(
+          company.id,
+          editingConnectedEmail.id,
+          {
+            label: connectedEmailForm.label.trim(),
+            email_address: connectedEmailForm.email_address.trim(),
+            unipile_account_ref_id: resolvedRefId,
+          },
+          token
+        );
+        if (res.success && res.connectedEmail) {
+          toast.success(res.message || 'Connected email updated.');
+          setConnectedEmails((prev) =>
+            prev.map((ce) => (ce.id === editingConnectedEmail.id ? res.connectedEmail! : ce))
+          );
+          setEditingConnectedEmail(null);
+          setShowAddConnectedEmailModal(false);
+          loadCampaignsData(token);
+        } else {
+          toast.error(res.error || 'Failed to update connected email.');
+        }
+      } else {
+        const res = await addConnectedEmail(
+          company.id,
+          {
+            label: connectedEmailForm.label.trim() || undefined,
+            email_address: connectedEmailForm.email_address.trim(),
+            unipile_account_ref_id: resolvedRefId,
+          },
+          token
+        );
+        if (res.success && res.connectedEmail) {
+          toast.success(res.message || 'Connected email linked.');
+          setConnectedEmails((prev) => [res.connectedEmail!, ...prev]);
+          setConnectedEmailForm({ label: '', email_address: '', unipile_account_ref_id: '' });
+          setShowAddConnectedEmailModal(false);
+        } else {
+          toast.error(res.error || 'Failed to add connected email.');
+        }
+      }
+    } finally {
+      setSavingConnectedEmail(false);
+    }
+  };
+
+  const handleConfirmDeleteConnectedEmail = async () => {
+    if (!token || !company || !connectedEmailToDelete) return;
+    setDeletingConnectedEmail(true);
+    try {
+      const res = await deleteConnectedEmail(company.id, connectedEmailToDelete.id, token);
+      if (res.success) {
+        toast.success(res.message || 'Connected email removed.');
+        setConnectedEmails((prev) => prev.filter((e) => e.id !== connectedEmailToDelete.id));
+        setConnectedEmailToDelete(null);
+      } else {
+        toast.error(res.error || 'Failed to remove connected email.');
+      }
+    } finally {
+      setDeletingConnectedEmail(false);
+    }
+  };
+
+  const getDirectChatbotUrl = (policyId?: string, policyTitle?: string) => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+    const activeKey = selectedEmbedKey || company?.api_key || '';
+    const params = new URLSearchParams();
+    if (activeKey) params.set('key', activeKey);
+    if (company?.name) params.set('company', company.name);
+    if (policyId && policyId !== 'all') {
+      params.set('policyId', policyId);
+      if (policyTitle) params.set('title', policyTitle);
+    }
+    return `${origin}/chat?${params.toString()}`;
+  };
+
+  const getEmbedScriptCode = (policyId?: string, policyTitle?: string) => {
+    const activeKey = selectedEmbedKey || company?.api_key || 'YOUR_API_KEY';
+    const compName = company?.name || 'Company';
+    if (policyId && policyId !== 'all' && policyTitle) {
+      return `<!-- ${compName} - ${policyTitle} AI Chatbot Integration -->\n<script\n  src="${API_BASE}/embed/chatbot.js"\n  data-api-key="${activeKey}"\n  data-company="${compName}"\n  data-policy="${policyTitle}"\n  data-policy-id="${policyId}"\n></script>`;
+    }
+    return `<!-- ${compName} Master AI Chatbot Integration (All Policies) -->\n<script\n  src="${API_BASE}/embed/chatbot.js"\n  data-api-key="${activeKey}"\n  data-company="${compName}"\n></script>`;
+  };
+
+  const handleSwitchTesterPolicy = (policyId: string) => {
+    setSelectedTesterPolicyId(policyId);
+    if (policyId === 'all') {
+      setChatMessages([
+        {
+          role: 'assistant',
+          text: `Hello! I am the AI company assistant for ${company?.name || 'this organization'}. I read all your uploaded policy documents from Pinecone and answer customer queries based on them. Ask me anything!`,
+        },
+      ]);
+    } else {
+      const target = policies.find((p) => p.id === policyId);
+      setChatMessages([
+        {
+          role: 'assistant',
+          text: `Hello! I am the AI assistant scoped specifically to "${target?.title || 'this policy'}". I will answer your questions strictly using this policy document. Ask me anything!`,
+        },
+      ]);
+    }
+  };
+
+  // Fetch policy content when selectedChatbotPolicyId changes
+  useEffect(() => {
+    if (selectedChatbotPolicyId === 'all') {
+      setPolicyContent(null);
+      return;
+    }
+
+    const currentPol = policies.find((p) => p.id === selectedChatbotPolicyId);
+    if (currentPol?.content) {
+      setPolicyContent(currentPol.content);
+      return;
+    }
+
+    if (!token) return;
+
+    setLoadingPolicyContent(true);
+    getCompanyPolicyContent(selectedChatbotPolicyId, token)
+      .then((res) => {
+        if (res.success && res.content) {
+          setPolicyContent(res.content);
+        } else {
+          setPolicyContent(null);
+        }
+      })
+      .catch(() => {
+        setPolicyContent(null);
+      })
+      .finally(() => {
+        setLoadingPolicyContent(false);
+      });
+  }, [selectedChatbotPolicyId, token]);
+
   const handleStartCreateCompany = () => {
     setIsCreatingNewCompany(true);
     setIsEditingCompany(false);
@@ -1038,20 +1846,27 @@ export default function DashboardPage() {
     setCurrentSection('company');
   };
 
-  const handleDeleteCompany = async (companyId: string) => {
-    if (!token) return;
-    const targetComp = companiesList.find((c) => c.id === companyId);
-    if (!confirm(`Are you sure you want to delete "${targetComp?.name || 'this company'}"? This will permanently delete its knowledge base, Pinecone vectors, and chatbot keys.`)) {
-      return;
-    }
+  const handleInitiateDeleteCompany = (comp: Company) => {
+    setCompanyToDelete(comp);
+  };
 
-    setCompanyLoading(true);
+  const handleDeleteCompany = (companyId: string) => {
+    const targetComp = companiesList.find((c) => c.id === companyId);
+    if (targetComp) {
+      setCompanyToDelete(targetComp);
+    }
+  };
+
+  const handleConfirmDeleteCompany = async () => {
+    if (!token || !companyToDelete) return;
+    const targetComp = companyToDelete;
+    setDeletingCompany(true);
     try {
-      const res = await deleteCompany(companyId, token);
+      const res = await deleteCompany(targetComp.id, token);
       if (res.success) {
-        toast.success(res.message || `Company "${targetComp?.name || ''}" deleted successfully.`);
+        toast.success(res.message || `Company "${targetComp.name}" deleted successfully.`);
         setCompanyFeedback({ text: res.message || 'Company deleted successfully.' });
-        const remaining = companiesList.filter((c) => c.id !== companyId);
+        const remaining = companiesList.filter((c) => c.id !== targetComp.id);
         setCompaniesList(remaining);
         if (remaining.length > 0) {
           handleSelectCompany(remaining[0]);
@@ -1060,12 +1875,15 @@ export default function DashboardPage() {
           setPolicies([]);
           setChatbotKeys([]);
         }
+        setCompanyToDelete(null);
       } else {
         toast.error(res.error || 'Failed to delete company.');
         setCompanyFeedback({ text: res.error || 'Failed to delete company.', error: true });
       }
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to delete company.');
     } finally {
-      setCompanyLoading(false);
+      setDeletingCompany(false);
     }
   };
 
@@ -1324,10 +2142,17 @@ export default function DashboardPage() {
   const handleSaveCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) return;
+    const resolvedConnectedEmailId = campaignForm.connected_email_id || connectedEmails[0]?.id || '';
+    const payloadToSave = {
+      ...campaignForm,
+      company_id: campaignForm.company_id || company?.id || '',
+      connected_email_id: resolvedConnectedEmailId,
+      ai_model_id: campaignForm.ai_model_id || aiModels[0]?.id || '',
+    };
     setSavingCampaign(true);
     try {
       if (editingCampaign) {
-        const res = await updateCampaign(token, editingCampaign.id, campaignForm);
+        const res = await updateCampaign(token, editingCampaign.id, payloadToSave);
         if (res.success) {
           toast.success('Campaign updated successfully.');
           setShowCampaignModal(false);
@@ -1337,13 +2162,15 @@ export default function DashboardPage() {
           toast.error(res.error || 'Failed to update campaign.');
         }
       } else {
-        const res = await createCampaign(token, campaignForm);
+        const res = await createCampaign(token, payloadToSave);
         if (res.success) {
           toast.success('Email Campaign created successfully.');
           setShowCampaignModal(false);
           setCampaignForm({
             name: '',
             description: '',
+            company_id: company?.id || '',
+            connected_email_id: '',
             unipile_api_key: '',
             unipile_account_id: '',
             unipile_dsn: '',
@@ -1525,7 +2352,9 @@ export default function DashboardPage() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    await logoutUserApi();
+    dispatch(reduxLogout());
     AuthStorage.clear();
     router.push('/login');
   };
@@ -1740,7 +2569,12 @@ export default function DashboardPage() {
     setChatLoading(true);
 
     try {
-      const res = await queryChatbot({ message: userText, apiKey: activeKey });
+      const activePolicyId = selectedTesterPolicyId !== 'all' ? selectedTesterPolicyId : undefined;
+      const res = await queryChatbot({
+        message: userText,
+        apiKey: activeKey,
+        policyId: activePolicyId,
+      });
       if (res.success && res.response) {
         setChatMessages((prev) => [
           ...prev,
@@ -1762,20 +2596,34 @@ export default function DashboardPage() {
     }
   };
 
-  const handleDeletePolicy = async (policyId: string) => {
-    if (!token) return;
-    if (!confirm('Remove this policy document from your knowledge base?')) return;
+  const handleInitiateDeletePolicy = (policy: CompanyPolicy) => {
+    setPolicyToDelete(policy);
+  };
 
+  const handleDeletePolicy = (policyId: string) => {
+    const targetPolicy = policies.find((p) => p.id === policyId);
+    if (targetPolicy) {
+      setPolicyToDelete(targetPolicy);
+    }
+  };
+
+  const handleConfirmDeletePolicy = async () => {
+    if (!token || !policyToDelete) return;
+    const targetPolicy = policyToDelete;
+    setDeletingPolicy(true);
     try {
-      const res = await deleteCompanyPolicy(policyId, token);
+      const res = await deleteCompanyPolicy(targetPolicy.id, token);
       if (res.success) {
-        setPolicies(policies.filter((p) => p.id !== policyId));
-        toast.success(res.message || 'Policy document removed from knowledge base.');
+        setPolicies((prev) => prev.filter((p) => p.id !== targetPolicy.id));
+        toast.success(res.message || `Policy "${targetPolicy.title}" removed from knowledge base.`);
+        setPolicyToDelete(null);
       } else {
-        toast.error(res.error || 'Failed to delete policy.');
+        toast.error(res.error || 'Failed to delete policy document.');
       }
     } catch (err: any) {
       toast.error('Error deleting policy document.');
+    } finally {
+      setDeletingPolicy(false);
     }
   };
 
@@ -2045,6 +2893,100 @@ export default function DashboardPage() {
                 <span className="truncate">Company</span>
               </div>
               {company && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 ml-2" />}
+            </button>
+
+            <button
+              onClick={() => {
+                setCurrentSection('members');
+                setSidebarOpen(false);
+              }}
+              className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'members'
+                  ? 'bg-zinc-800 text-white shadow-xs'
+                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                }`}
+            >
+              <div className="flex items-center gap-2.5 truncate">
+                <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                  <IconUsers className={currentSection === 'members' ? 'text-zinc-100' : 'text-zinc-400'} />
+                </div>
+                <span className="truncate">Members</span>
+              </div>
+              {companyMembers.length > 0 && (
+                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/50 shrink-0 ml-2">
+                  {companyMembers.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              onClick={() => {
+                setCurrentSection('teams');
+                setSidebarOpen(false);
+              }}
+              className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'teams'
+                  ? 'bg-zinc-800 text-white shadow-xs'
+                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                }`}
+            >
+              <div className="flex items-center gap-2.5 truncate">
+                <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                  <IconLayers className={currentSection === 'teams' ? 'text-zinc-100' : 'text-zinc-400'} />
+                </div>
+                <span className="truncate">Teams</span>
+              </div>
+              {companyTeams.length > 0 && (
+                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/50 shrink-0 ml-2">
+                  {companyTeams.length}
+                </span>
+              )}
+            </button>
+
+            {currentCompanyRole === 'owner' && (
+              <button
+                onClick={() => {
+                  setCurrentSection('connected-emails');
+                  setSidebarOpen(false);
+                }}
+                className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'connected-emails'
+                    ? 'bg-zinc-800 text-white shadow-xs'
+                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                  }`}
+              >
+                <div className="flex items-center gap-2.5 truncate">
+                  <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                    <IconMailOpen className={currentSection === 'connected-emails' ? 'text-zinc-100' : 'text-zinc-400'} />
+                  </div>
+                  <span className="truncate">Connected Emails</span>
+                </div>
+                {connectedEmails.length > 0 && (
+                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/50 shrink-0 ml-2">
+                    {connectedEmails.length}
+                  </span>
+                )}
+              </button>
+            )}
+
+            <button
+              onClick={() => {
+                setCurrentSection('inbox');
+                setSidebarOpen(false);
+              }}
+              className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'inbox'
+                  ? 'bg-zinc-800 text-white shadow-xs'
+                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                }`}
+            >
+              <div className="flex items-center gap-2.5 truncate">
+                <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                  <IconMailOpen className={currentSection === 'inbox' ? 'text-zinc-100' : 'text-zinc-400'} />
+                </div>
+                <span className="truncate">Inbox / Mails</span>
+              </div>
+              {companyMails.length > 0 && (
+                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-300 border border-zinc-700/50 shrink-0 ml-2">
+                  {companyMails.length}
+                </span>
+              )}
             </button>
 
             <button
@@ -2623,6 +3565,130 @@ export default function DashboardPage() {
                   </div>
                 </div>
               </div>
+
+              {/* My Teams & Incoming Mails Overview Row (Visible to all team members) */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {/* My Assigned Teams */}
+                <div className="p-5 rounded-xl bg-zinc-900/50 border border-zinc-800/80 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
+                      <IconLayers className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>My Teams</span>
+                    </h3>
+                    <span className="text-[10px] font-mono text-zinc-500">
+                      {myAssignedTeams.length} assigned
+                    </span>
+                  </div>
+
+                  {myAssignedTeams.length === 0 ? (
+                    <div className="p-4 rounded-lg bg-zinc-950 border border-zinc-800/80 text-xs text-zinc-500 font-mono">
+                      You are not assigned to any team yet in {company?.name || 'this company'}.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                      {myAssignedTeams.map((team) => (
+                        <div
+                          key={team.id}
+                          className="p-3 rounded-lg bg-zinc-950 border border-zinc-800/80 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-zinc-100">{team.name}</span>
+                            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/70">
+                              {team.members.length} {team.members.length === 1 ? 'member' : 'members'}
+                            </span>
+                          </div>
+                          {team.description && (
+                            <p className="text-[11px] text-zinc-400">{team.description}</p>
+                          )}
+                          <div className="flex flex-wrap gap-1 pt-1">
+                            {team.members.map((tm) => (
+                              <span
+                                key={tm.id}
+                                className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300"
+                              >
+                                {tm.name || tm.email.split('@')[0]}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setCurrentSection('teams')}
+                      className="text-xs text-indigo-400 hover:text-indigo-300 font-medium flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>View All Teams</span>
+                      <span>→</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Recent Incoming Mails */}
+                <div className="p-5 rounded-xl bg-zinc-900/50 border border-zinc-800/80 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
+                      <IconMailOpen className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Incoming Mails</span>
+                    </h3>
+                    <span className="text-[10px] font-mono text-zinc-500">
+                      {companyMails.length} total
+                    </span>
+                  </div>
+
+                  {companyMails.length === 0 ? (
+                    <div className="p-4 rounded-lg bg-zinc-950 border border-zinc-800/80 text-xs text-zinc-500 font-mono">
+                      No incoming emails received yet for {company?.name || 'this company'}.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                      {companyMails.slice(0, 5).map((mail) => (
+                        <div
+                          key={mail.id}
+                          onClick={() => {
+                            handleOpenCompanyMail(mail);
+                            setCurrentSection('inbox');
+                          }}
+                          className="p-3 rounded-lg bg-zinc-950 border border-zinc-800/80 hover:border-zinc-700 cursor-pointer transition-colors space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-zinc-100 truncate">
+                              {mail.from_name || mail.from_email || 'Unknown Sender'}
+                            </span>
+                            <span
+                              className={`text-[9px] font-mono px-1.5 py-0.5 rounded-full shrink-0 ${
+                                mail.reply_status === 'replied'
+                                  ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-800/70'
+                                  : 'bg-indigo-950/60 text-indigo-300 border border-indigo-800/70'
+                              }`}
+                            >
+                              {mail.reply_status}
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-medium text-zinc-300 truncate">{mail.subject}</div>
+                          <div className="text-[10px] font-mono text-zinc-500 truncate">
+                            {mail.snippet || mail.body}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setCurrentSection('inbox')}
+                      className="text-xs text-emerald-400 hover:text-emerald-300 font-medium flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Open Full Inbox ({companyMails.length})</span>
+                      <span>→</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
@@ -2779,24 +3845,30 @@ export default function DashboardPage() {
                       <button
                         type="submit"
                         disabled={companyLoading}
-                        className="px-4 py-2 rounded-md bg-zinc-100 text-zinc-950 hover:bg-white font-medium text-xs transition-colors disabled:opacity-50 cursor-pointer"
+                        className="px-4 py-2 rounded-md bg-zinc-100 text-zinc-950 hover:bg-white font-medium text-xs transition-colors disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2 shadow-sm"
                       >
-                        {companyLoading
-                          ? 'Saving...'
-                          : isCreatingNewCompany
-                            ? 'Create Company'
-                            : company
-                              ? 'Update Company'
-                              : 'Save Company Profile'}
+                        {companyLoading ? (
+                          <>
+                            <div className="w-3.5 h-3.5 border-2 border-zinc-950 border-t-transparent rounded-full animate-spin" />
+                            <span>{isCreatingNewCompany ? 'Creating Company...' : 'Saving Changes...'}</span>
+                          </>
+                        ) : isCreatingNewCompany ? (
+                          'Create Company'
+                        ) : company ? (
+                          'Update Company'
+                        ) : (
+                          'Save Company Profile'
+                        )}
                       </button>
                       {(isEditingCompany || (isCreatingNewCompany && companiesList.length > 0)) && (
                         <button
                           type="button"
+                          disabled={companyLoading}
                           onClick={() => {
                             setIsEditingCompany(false);
                             setIsCreatingNewCompany(false);
                           }}
-                          className="px-3 py-2 rounded-md text-zinc-400 hover:text-zinc-200 text-xs transition-colors cursor-pointer"
+                          className="px-3 py-2 rounded-md text-zinc-400 hover:text-zinc-200 text-xs transition-colors cursor-pointer disabled:opacity-50"
                         >
                           Cancel
                         </button>
@@ -2846,11 +3918,12 @@ export default function DashboardPage() {
                         Edit Profile
                       </button>
                       <button
-                        onClick={() => handleDeleteCompany(company.id)}
-                        className="px-3 py-1.5 rounded-md border border-rose-950 hover:bg-rose-950/40 text-xs text-rose-400 font-medium transition-colors cursor-pointer"
+                        onClick={() => handleInitiateDeleteCompany(company)}
+                        className="px-3 py-1.5 rounded-md border border-rose-950 hover:bg-rose-950/40 text-xs text-rose-400 font-medium transition-colors cursor-pointer flex items-center gap-1.5"
                         title="Delete this company and all its Pinecone vectors"
                       >
-                        Delete Company
+                        <IconTrash className="w-3.5 h-3.5 text-rose-400" />
+                        <span>Delete Company</span>
                       </button>
                     </div>
                   </div>
@@ -2991,19 +4064,31 @@ export default function DashboardPage() {
                           </div>
                         </div>
 
+                        {policyUploading && (
+                          <div className="p-3 rounded-lg bg-indigo-950/40 border border-indigo-800/80 text-xs text-indigo-300 flex items-start gap-2.5 animate-pulse">
+                            <div className="w-4 h-4 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin shrink-0 mt-0.5" />
+                            <div>
+                              <div className="font-semibold text-indigo-200">Vectorizing into Pinecone DB...</div>
+                              <p className="text-[11px] text-indigo-300/80 mt-0.5 leading-relaxed font-sans">
+                                Uploading PDF to Cloudflare R2, generating Gemini embeddings, and indexing into Pinecone namespace. Please wait...
+                              </p>
+                            </div>
+                          </div>
+                        )}
+
                         <button
                           type="submit"
                           disabled={!hasActiveSubscription || policyUploading || !selectedFile}
                           className={`w-full py-2.5 px-3 rounded-md font-medium text-xs transition-colors flex items-center justify-center gap-2 ${
                             !hasActiveSubscription
                               ? 'bg-zinc-900/90 text-zinc-500 border border-zinc-800/90 cursor-not-allowed opacity-60'
-                              : 'bg-zinc-100 text-zinc-950 hover:bg-white disabled:opacity-50 cursor-pointer'
+                              : 'bg-zinc-100 text-zinc-950 hover:bg-white disabled:opacity-50 cursor-pointer shadow-sm'
                           }`}
                         >
                           {policyUploading ? (
                             <>
                               <div className="w-3.5 h-3.5 border-2 border-zinc-950 border-t-transparent rounded-full animate-spin" />
-                              <span>Uploading to R2 & Pinecone...</span>
+                              <span>Uploading &amp; Vectorizing into Pinecone...</span>
                             </>
                           ) : !hasActiveSubscription ? (
                             <>
@@ -3013,7 +4098,7 @@ export default function DashboardPage() {
                           ) : (
                             <>
                               <IconUploadCloud className="w-3.5 h-3.5" />
-                              <span>Upload to R2 & Pinecone</span>
+                              <span>Upload to R2 &amp; Pinecone</span>
                             </>
                           )}
                         </button>
@@ -3077,13 +4162,24 @@ export default function DashboardPage() {
                                 </div>
                               </div>
 
-                              <button
-                                onClick={() => handleDeletePolicy(p.id)}
-                                className="text-zinc-500 hover:text-rose-400 p-1.5 transition-colors shrink-0 ml-3"
-                                title="Remove policy"
-                              >
-                                <IconTrash />
-                              </button>
+                              <div className="flex items-center gap-2 shrink-0 ml-3">
+                                <button
+                                  type="button"
+                                  onClick={() => setPolicyForEmbedModal(p)}
+                                  className="px-2.5 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-indigo-300 hover:text-white text-[11px] font-medium transition-colors flex items-center gap-1.5 cursor-pointer border border-zinc-700/60 shadow-xs"
+                                  title={`Get Chatbot Link & Embed Code for "${p.title}"`}
+                                >
+                                  <IconCode className="w-3.5 h-3.5 text-indigo-400" />
+                                  <span>Chatbot Link &amp; Embed</span>
+                                </button>
+                                <button
+                                  onClick={() => handleInitiateDeletePolicy(p)}
+                                  className="text-zinc-500 hover:text-rose-400 p-1.5 transition-colors shrink-0 cursor-pointer rounded hover:bg-rose-950/30"
+                                  title={`Remove "${p.title}" from knowledge base`}
+                                >
+                                  <IconTrash />
+                                </button>
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -3091,6 +4187,1973 @@ export default function DashboardPage() {
                     </div>
                   </div>
                 </>
+              )}
+
+              {/* MODAL: Delete Company Confirmation */}
+              {companyToDelete && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-150">
+                    <div className="flex items-start gap-4">
+                      <div className="w-10 h-10 rounded-full bg-rose-950/60 border border-rose-800/80 flex items-center justify-center text-rose-400 shrink-0">
+                        <IconTrash className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1.5 min-w-0">
+                        <h3 className="text-sm font-semibold text-zinc-100">
+                          Delete Company Profile
+                        </h3>
+                        <p className="text-xs text-zinc-400 leading-relaxed">
+                          Are you sure you want to permanently delete <span className="font-semibold text-zinc-200">&ldquo;{companyToDelete.name}&rdquo;</span>?
+                        </p>
+                        <div className="p-3 rounded-lg bg-rose-950/30 border border-rose-900/60 text-[11px] text-rose-300 space-y-1">
+                          <div className="font-medium flex items-center gap-1.5 text-rose-200">
+                            <IconAlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                            <span>Permanent Cascade Deletion</span>
+                          </div>
+                          <p className="text-rose-300/80 leading-relaxed text-[10px]">
+                            This will permanently delete this organization, purge all uploaded PDF policies from Cloudflare R2, delete all vector embeddings from Pinecone DB (<code className="font-mono text-[9px] text-rose-200">company-{companyToDelete.id.slice(0, 8)}...</code>), and revoke all website chatbot API keys.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                      <button
+                        type="button"
+                        onClick={() => setCompanyToDelete(null)}
+                        disabled={deletingCompany}
+                        className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingCompany}
+                        onClick={handleConfirmDeleteCompany}
+                        className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium text-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-lg shadow-rose-950/50"
+                      >
+                        {deletingCompany ? (
+                          <>
+                            <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <span>Deleting Company...</span>
+                          </>
+                        ) : (
+                          <>
+                            <IconTrash className="w-3.5 h-3.5" />
+                            <span>Delete Company</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* MODAL: Policy Chatbot Link & Webpage Embed */}
+              {policyForEmbedModal && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+                  <div className="w-full max-w-lg bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-150 my-8">
+                    <div className="flex items-start justify-between pb-3 border-b border-zinc-800">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
+                          <IconCode className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h3 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
+                            <span>{policyForEmbedModal.title}</span>
+                            <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-indigo-950/60 text-indigo-300 border border-indigo-800/60">
+                              Dedicated Chatbot
+                            </span>
+                          </h3>
+                          <p className="text-xs text-zinc-400 mt-0.5">
+                            Embed or share a chatbot scoped strictly to this policy document.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => setPolicyForEmbedModal(null)}
+                        className="text-zinc-400 hover:text-white p-1"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    {/* Section 1: Direct Shareable Chatbot URL */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+                          Direct Shareable Chatbot Link:
+                        </span>
+                        <span className="text-[10px] font-mono text-emerald-400">Standalone Chat</span>
+                      </div>
+                      <div className="bg-zinc-900/90 border border-zinc-800 p-2.5 rounded-lg text-xs font-mono text-zinc-300 break-all select-all">
+                        {getDirectChatbotUrl(policyForEmbedModal.id, policyForEmbedModal.title)}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url = getDirectChatbotUrl(policyForEmbedModal.id, policyForEmbedModal.title);
+                            navigator.clipboard.writeText(url);
+                            setCopiedPolicyChatLink(true);
+                            setTimeout(() => setCopiedPolicyChatLink(false), 2000);
+                            toast.success(`Copied chatbot link for "${policyForEmbedModal.title}"`);
+                          }}
+                          className="flex-1 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          {copiedPolicyChatLink ? <IconCheck className="text-emerald-400" /> : <IconCopy />}
+                          <span>{copiedPolicyChatLink ? 'Copied Link' : 'Copy Chatbot Link'}</span>
+                        </button>
+                        <a
+                          href={getDirectChatbotUrl(policyForEmbedModal.id, policyForEmbedModal.title)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                        >
+                          <span>Open Chat ↗</span>
+                        </a>
+                      </div>
+                    </div>
+
+                    {/* Section 2: 1-Line HTML Embed Code */}
+                    <div className="space-y-2 pt-2 border-t border-zinc-800/80">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+                          1-Line HTML Embed Code for This Webpage:
+                        </span>
+                        <span className="text-[10px] font-mono text-indigo-400">Page Scoped</span>
+                      </div>
+                      <p className="text-[11px] text-zinc-400 leading-relaxed">
+                        Paste this snippet right before <code className="text-zinc-200 font-mono">&lt;/body&gt;</code> on your website&apos;s <strong className="text-zinc-200">{policyForEmbedModal.title}</strong> page to embed an assistant trained exclusively on this document.
+                      </p>
+                      <div className="relative bg-zinc-950 p-3 rounded-lg border border-zinc-800 font-mono text-[11px]">
+                        <pre className="text-zinc-300 whitespace-pre-wrap break-all selection:bg-zinc-800">
+{getEmbedScriptCode(policyForEmbedModal.id, policyForEmbedModal.title)}
+                        </pre>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const code = getEmbedScriptCode(policyForEmbedModal.id, policyForEmbedModal.title);
+                            navigator.clipboard.writeText(code);
+                            setCopiedPolicyEmbedCode(true);
+                            setTimeout(() => setCopiedPolicyEmbedCode(false), 2000);
+                            toast.success(`Copied embed code for "${policyForEmbedModal.title}"`);
+                          }}
+                          className="mt-2.5 w-full py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          {copiedPolicyEmbedCode ? <IconCheck className="text-emerald-400" /> : <IconCopy />}
+                          <span>{copiedPolicyEmbedCode ? 'Copied Embed Snippet' : 'Copy HTML Embed Code'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end pt-2 border-t border-zinc-800">
+                      <button
+                        type="button"
+                        onClick={() => setPolicyForEmbedModal(null)}
+                        className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition-colors cursor-pointer"
+                      >
+                        Done
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+              {policyToDelete && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-150">
+                    <div className="flex items-start gap-4">
+                      <div className="w-10 h-10 rounded-full bg-rose-950/60 border border-rose-800/80 flex items-center justify-center text-rose-400 shrink-0">
+                        <IconTrash className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1.5 min-w-0">
+                        <h3 className="text-sm font-semibold text-zinc-100">
+                          Delete Policy Document
+                        </h3>
+                        <p className="text-xs text-zinc-400 leading-relaxed">
+                          Are you sure you want to remove <span className="font-semibold text-zinc-200">&ldquo;{policyToDelete.title}&rdquo;</span> from your knowledge base?
+                        </p>
+                        <div className="p-3 rounded-lg bg-zinc-900/90 border border-zinc-800 text-[11px] font-mono text-zinc-400 space-y-1">
+                          <div className="text-zinc-200 font-sans font-medium flex items-center gap-1.5">
+                            <IconFileText className="w-3.5 h-3.5 text-zinc-400" />
+                            <span className="truncate">{policyToDelete.file_name}</span>
+                          </div>
+                          <div className="text-[10px] text-zinc-500 flex items-center gap-2">
+                            {policyToDelete.file_size && <span>Size: {policyToDelete.file_size}</span>}
+                            {policyToDelete.chunk_count ? <span>• {policyToDelete.chunk_count} vector chunks</span> : null}
+                          </div>
+                          <p className="text-amber-400/90 font-sans text-[11px] pt-1 leading-snug">
+                            ⚠️ This file will be removed from Cloudflare R2 and all its vector embeddings will be purged from Pinecone DB. The AI chatbot will no longer use this policy to answer questions.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                      <button
+                        type="button"
+                        onClick={() => setPolicyToDelete(null)}
+                        disabled={deletingPolicy}
+                        className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingPolicy}
+                        onClick={handleConfirmDeletePolicy}
+                        className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium text-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-lg shadow-rose-950/50"
+                      >
+                        {deletingPolicy ? (
+                          <>
+                            <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <span>Deleting Policy...</span>
+                          </>
+                        ) : (
+                          <>
+                            <IconTrash className="w-3.5 h-3.5" />
+                            <span>Delete Policy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* =========================================================================
+              VIEW: COMPANY MEMBERS & RBAC
+          ========================================================================= */}
+          {currentSection === 'members' && (
+            <div className="space-y-6 max-w-6xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
+                <div className="flex-1 min-w-0 pr-4">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+                      Company Members &amp; Roles
+                    </h1>
+                    {company && (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/80 uppercase">
+                        Your Role: {currentCompanyRole}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-1 max-w-2xl leading-relaxed">
+                    Manage users with access to {company ? company.name : 'your company'}. Owners and admins can add members with email &amp; password and assign roles (<code className="text-zinc-300">admin</code> or <code className="text-zinc-300">employee</code>).
+                  </p>
+                </div>
+
+                {company && (
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => { if (token && company) loadMembersAndTeams(company.id, token); }}
+                      className="h-9 px-3.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <IconRefresh className="w-3.5 h-3.5" />
+                      <span>Refresh</span>
+                    </button>
+                    {canManageCompany && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingMember(null);
+                          setMemberForm({ name: '', email: '', password: '', role: 'employee' });
+                          setShowMemberPassword(false);
+                          setShowAddMemberModal(true);
+                        }}
+                        className="h-9 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs transition-colors inline-flex items-center gap-1.5 shadow-sm shadow-indigo-600/30 cursor-pointer"
+                      >
+                        <IconPlus className="w-3.5 h-3.5" />
+                        <span>Add Member</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {!company ? (
+                <div className="p-8 rounded-xl bg-zinc-900/50 border border-zinc-800/80 text-center space-y-3 max-w-lg mx-auto">
+                  <h3 className="text-sm font-semibold text-zinc-200">No Company Selected</h3>
+                  <p className="text-xs text-zinc-400">Create or select a company profile first to manage members.</p>
+                  <button
+                    type="button"
+                    onClick={() => setCurrentSection('company')}
+                    className="px-4 py-2 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-medium text-xs transition-colors cursor-pointer"
+                  >
+                    Go to Company Setup
+                  </button>
+                </div>
+              ) : loadingMembers ? (
+                <div className="p-12 text-center text-xs font-mono text-zinc-500 animate-pulse">
+                  Loading company members...
+                </div>
+              ) : (
+                <div className="rounded-xl bg-zinc-900/60 border border-zinc-800/80 overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-zinc-800/80 bg-zinc-950/60 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                          <th className="py-3 px-4">Member</th>
+                          <th className="py-3 px-4">Role</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4">Assigned Teams</th>
+                          <th className="py-3 px-4">Added</th>
+                          {canManageCompany && <th className="py-3 px-4 text-right">Actions</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-800/60 text-xs">
+                        {companyMembers.length === 0 ? (
+                          <tr>
+                            <td colSpan={canManageCompany ? 6 : 5} className="py-10 text-center text-zinc-500 font-mono">
+                              No members found for this company yet.
+                            </td>
+                          </tr>
+                        ) : (
+                          companyMembers.map((m) => (
+                            <tr key={m.id} className="hover:bg-zinc-900/80 transition-colors">
+                              <td className="py-3.5 px-4">
+                                <div className="flex items-center gap-2.5">
+                                  <div className="w-7 h-7 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-[11px] font-semibold text-zinc-200 shrink-0">
+                                    {(m.name || m.email || 'U')[0].toUpperCase()}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="font-medium text-zinc-100 truncate">
+                                      {m.name || m.email.split('@')[0]}
+                                    </div>
+                                    <div className="text-[11px] font-mono text-zinc-400 truncate">
+                                      {m.email}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-3.5 px-4">
+                                {canManageCompany && m.role !== 'owner' && !(m.role === 'admin' && currentCompanyRole !== 'owner') ? (
+                                  <select
+                                    value={m.role}
+                                    disabled={updatingMemberId === m.id}
+                                    onChange={(e) => handleUpdateMemberRole(m, e.target.value as 'admin' | 'employee')}
+                                    className="px-2 py-1 rounded bg-zinc-950 border border-zinc-800 text-[11px] font-mono text-zinc-200 focus:border-indigo-500 focus:outline-none cursor-pointer"
+                                  >
+                                    <option value="admin">admin</option>
+                                    <option value="employee">employee</option>
+                                  </select>
+                                ) : (
+                                  <span
+                                    className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded-full border ${
+                                      m.role === 'owner'
+                                        ? 'bg-amber-950/60 text-amber-300 border-amber-800/70'
+                                        : m.role === 'admin'
+                                        ? 'bg-indigo-950/60 text-indigo-300 border-indigo-800/70'
+                                        : 'bg-zinc-800 text-zinc-300 border-zinc-700'
+                                    }`}
+                                  >
+                                    {m.role}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3.5 px-4">
+                                <span
+                                  className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                                    m.status === 'active'
+                                      ? 'bg-emerald-950/60 text-emerald-400 border-emerald-800/70'
+                                      : 'bg-rose-950/60 text-rose-400 border-rose-800/70'
+                                  }`}
+                                >
+                                  {m.status}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-4">
+                                {m.teams && m.teams.length > 0 ? (
+                                  <div className="flex flex-wrap gap-1">
+                                    {m.teams.map((t) => (
+                                      <span
+                                        key={t.id}
+                                        className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300"
+                                      >
+                                        {t.name}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="text-[11px] font-mono text-zinc-500">No teams</span>
+                                )}
+                              </td>
+                              <td className="py-3.5 px-4 text-[11px] font-mono text-zinc-500">
+                                {new Date(m.created_at).toLocaleDateString()}
+                              </td>
+                              {canManageCompany && (
+                                <td className="py-3.5 px-4 text-right">
+                                  {m.role !== 'owner' && !(m.role === 'admin' && currentCompanyRole !== 'owner') ? (
+                                    <div className="inline-flex items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingMember(m);
+                                          setMemberForm({
+                                            name: m.name || '',
+                                            email: m.email,
+                                            password: '',
+                                            role: (m.role === 'admin' ? 'admin' : 'employee'),
+                                          });
+                                          setShowMemberPassword(false);
+                                          setShowAddMemberModal(true);
+                                        }}
+                                        className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-mono transition-colors cursor-pointer"
+                                      >
+                                        Edit
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={updatingMemberId === m.id}
+                                        onClick={() => handleToggleMemberStatus(m)}
+                                        className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[11px] font-mono transition-colors cursor-pointer disabled:opacity-50"
+                                      >
+                                        {m.status === 'disabled' ? 'Enable' : 'Disable'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setMemberToDelete(m)}
+                                        className="p-1.5 rounded hover:bg-rose-950/40 text-zinc-500 hover:text-rose-400 transition-colors cursor-pointer"
+                                        title="Remove member"
+                                      >
+                                        <IconTrash className="w-4 h-4" />
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <span className="text-[10px] font-mono text-zinc-600">Protected</span>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* MODAL: Add / Edit Company Member */}
+              {showAddMemberModal && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+                      <div>
+                        <h2 className="text-base font-semibold text-zinc-100">
+                          {editingMember ? 'Edit Company Member' : 'Add Company Member'}
+                        </h2>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          {editingMember
+                            ? `Update member details, role, or password in ${company?.name}.`
+                            : `Create login credentials for a team member in ${company?.name}.`}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddMemberModal(false);
+                          setEditingMember(null);
+                        }}
+                        className="text-zinc-400 hover:text-white p-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleSaveMember} className="space-y-3.5 text-xs">
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Full Name (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. Sarah Connor"
+                          value={memberForm.name}
+                          onChange={(e) => setMemberForm({ ...memberForm, name: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Email Address *
+                        </label>
+                        <input
+                          type="email"
+                          required
+                          placeholder="member@company.com"
+                          value={memberForm.email}
+                          onChange={(e) => setMemberForm({ ...memberForm, email: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Password {editingMember ? '(Leave blank to keep current)' : '* (min 6 characters)'}
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showMemberPassword ? 'text' : 'password'}
+                            required={!editingMember}
+                            minLength={editingMember ? undefined : 6}
+                            placeholder={editingMember ? 'Enter new password (optional)' : 'Enter initial password'}
+                            value={memberForm.password}
+                            onChange={(e) => setMemberForm({ ...memberForm, password: e.target.value })}
+                            className="w-full px-3 py-2 pr-9 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowMemberPassword(!showMemberPassword)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                          >
+                            {showMemberPassword ? <IconEyeOff /> : <IconEye />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Role *
+                        </label>
+                        <select
+                          value={memberForm.role}
+                          onChange={(e) => setMemberForm({ ...memberForm, role: e.target.value as 'admin' | 'employee' })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 font-mono focus:border-indigo-500 focus:outline-none cursor-pointer"
+                        >
+                          <option value="employee">Employee (Standard Access)</option>
+                          <option value="admin">Admin (Can Manage Members &amp; Teams)</option>
+                        </select>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowAddMemberModal(false);
+                            setEditingMember(null);
+                          }}
+                          className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 font-medium cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingMember}
+                          className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition-colors disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                        >
+                          {savingMember ? (
+                            <>
+                              <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                              <span>{editingMember ? 'Saving...' : 'Creating...'}</span>
+                            </>
+                          ) : (
+                            <span>{editingMember ? 'Save Changes' : 'Create Member'}</span>
+                          )}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              )}
+
+              {/* MODAL: Delete Member Confirmation */}
+              {memberToDelete && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-5">
+                    <div className="flex items-start gap-4">
+                      <div className="w-10 h-10 rounded-full bg-rose-950/60 border border-rose-800/80 flex items-center justify-center text-rose-400 shrink-0">
+                        <IconTrash className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <h3 className="text-sm font-semibold text-zinc-100">Remove Company Member</h3>
+                        <p className="text-xs text-zinc-400 leading-relaxed">
+                          Are you sure you want to remove <span className="font-semibold text-zinc-200">{memberToDelete.email}</span> from {company?.name}? They will also be removed from all assigned teams.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                      <button
+                        type="button"
+                        onClick={() => setMemberToDelete(null)}
+                        disabled={deletingMember}
+                        className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingMember}
+                        onClick={handleConfirmDeleteMember}
+                        className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {deletingMember ? (
+                          <>
+                            <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <span>Removing...</span>
+                          </>
+                        ) : (
+                          <span>Remove Member</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* =========================================================================
+              VIEW: TEAMS & TEAM MEMBER ASSIGNMENT
+          ========================================================================= */}
+          {currentSection === 'teams' && (
+            <div className="space-y-6 max-w-6xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
+                <div className="flex-1 min-w-0 pr-4">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+                      Teams &amp; Assignments
+                    </h1>
+                    {company && (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-900 text-zinc-300 border border-zinc-700">
+                        {companyTeams.length} {companyTeams.length === 1 ? 'Team' : 'Teams'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-1 max-w-2xl leading-relaxed">
+                    Organize {company ? `${company.name}'s` : 'company'} members into functional teams such as Support, Sales, or Engineering.
+                  </p>
+                </div>
+
+                {company && (
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => { if (token && company) loadMembersAndTeams(company.id, token); }}
+                      className="h-9 px-3.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <IconRefresh className="w-3.5 h-3.5" />
+                      <span>Refresh</span>
+                    </button>
+                    {canManageCompany && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTeamForm({ name: '', description: '' });
+                          setShowCreateTeamModal(true);
+                        }}
+                        className="h-9 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs transition-colors inline-flex items-center gap-1.5 shadow-sm shadow-indigo-600/30 cursor-pointer"
+                      >
+                        <IconPlus className="w-3.5 h-3.5" />
+                        <span>Create Team</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {!company ? (
+                <div className="p-8 rounded-xl bg-zinc-900/50 border border-zinc-800/80 text-center space-y-3 max-w-lg mx-auto">
+                  <h3 className="text-sm font-semibold text-zinc-200">No Company Selected</h3>
+                  <p className="text-xs text-zinc-400">Create or select a company profile first to manage teams.</p>
+                  <button
+                    type="button"
+                    onClick={() => setCurrentSection('company')}
+                    className="px-4 py-2 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-medium text-xs transition-colors cursor-pointer"
+                  >
+                    Go to Company Setup
+                  </button>
+                </div>
+              ) : loadingTeams ? (
+                <div className="p-12 text-center text-xs font-mono text-zinc-500 animate-pulse">
+                  Loading teams...
+                </div>
+              ) : companyTeams.length === 0 ? (
+                <div className="p-10 rounded-2xl bg-zinc-900/30 border border-dashed border-zinc-800 text-center space-y-4 max-w-xl mx-auto">
+                  <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mx-auto text-indigo-400">
+                    <IconLayers className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-semibold text-zinc-200">No Teams Created Yet</h3>
+                    <p className="text-xs text-zinc-400 mt-1 max-w-sm mx-auto">
+                      Create teams to group your company members and manage assignments cleanly.
+                    </p>
+                  </div>
+                  {canManageCompany && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTeamForm({ name: '', description: '' });
+                        setShowCreateTeamModal(true);
+                      }}
+                      className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <IconPlus className="w-3.5 h-3.5" />
+                      <span>Create First Team</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {companyTeams.map((team) => (
+                    <div
+                      key={team.id}
+                      className="p-5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 hover:border-zinc-700/80 transition-all space-y-4 flex flex-col justify-between"
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h3 className="text-sm font-semibold text-zinc-100 truncate">{team.name}</h3>
+                              {team.members.some(
+                                (m) =>
+                                  m.id === user?.id ||
+                                  (user?.email && m.email?.toLowerCase() === user.email.toLowerCase())
+                              ) && (
+                                <span className="text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-indigo-950/70 text-indigo-300 border border-indigo-700/70">
+                                  Your Team
+                                </span>
+                              )}
+                              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400">
+                                {team.members.length} {team.members.length === 1 ? 'member' : 'members'}
+                              </span>
+                            </div>
+                            {team.description && (
+                              <p className="text-xs text-zinc-400 mt-1 leading-relaxed">{team.description}</p>
+                            )}
+                          </div>
+
+                          {canManageCompany && (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenAssignMembersModal(team)}
+                                className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-[11px] font-medium transition-colors cursor-pointer"
+                              >
+                                + Assign
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setTeamToDelete(team)}
+                                className="p-1.5 rounded-lg hover:bg-rose-950/40 text-zinc-500 hover:text-rose-400 transition-colors cursor-pointer"
+                                title="Delete team"
+                              >
+                                <IconTrash className="w-4 h-4" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="pt-2 border-t border-zinc-800/70 space-y-2">
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block">
+                            Assigned Members
+                          </span>
+                          {team.members.length === 0 ? (
+                            <p className="text-xs font-mono text-zinc-600 py-2">
+                              No members assigned to this team yet.
+                            </p>
+                          ) : (
+                            <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                              {team.members.map((tm) => (
+                                <div
+                                  key={tm.id}
+                                  className="px-2.5 py-1.5 rounded-lg bg-zinc-950/70 border border-zinc-800/80 flex items-center justify-between gap-2 text-xs"
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="font-medium text-zinc-200 truncate">
+                                      {tm.name || tm.email.split('@')[0]}
+                                    </span>
+                                    <span className="text-[10px] font-mono text-zinc-500 truncate">
+                                      {tm.email}
+                                    </span>
+                                    <span className="text-[9px] font-mono uppercase px-1.5 py-0.2 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 shrink-0">
+                                      {tm.role}
+                                    </span>
+                                  </div>
+                                  {canManageCompany && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveMemberFromTeam(team.id, tm.id)}
+                                      className="text-zinc-500 hover:text-rose-400 text-[11px] font-mono px-1.5 py-0.5 rounded hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
+                                      title="Remove from team"
+                                    >
+                                      ✕
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* MODAL: Create Team */}
+              {showCreateTeamModal && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+                      <div>
+                        <h2 className="text-base font-semibold text-zinc-100">Create New Team</h2>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          Add a team under {company?.name}.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowCreateTeamModal(false)}
+                        className="text-zinc-400 hover:text-white p-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleCreateTeam} className="space-y-3.5 text-xs">
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Team Name *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="e.g. Customer Support, Enterprise Sales"
+                          value={teamForm.name}
+                          onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Description (Optional)
+                        </label>
+                        <textarea
+                          rows={3}
+                          placeholder="Describe this team's responsibilities..."
+                          value={teamForm.description}
+                          onChange={(e) => setTeamForm({ ...teamForm, description: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                        <button
+                          type="button"
+                          onClick={() => setShowCreateTeamModal(false)}
+                          className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 font-medium cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingTeam}
+                          className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition-colors disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                        >
+                          {savingTeam ? (
+                            <>
+                              <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                              <span>Creating...</span>
+                            </>
+                          ) : (
+                            <span>Create Team</span>
+                          )}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              )}
+
+              {/* MODAL: Assign Members to Team */}
+              {teamForAssignment && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+                      <div>
+                        <h2 className="text-base font-semibold text-zinc-100">
+                          Assign Members to {teamForAssignment.name}
+                        </h2>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          Select company members to add to this team.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTeamForAssignment(null)}
+                        className="text-zinc-400 hover:text-white p-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleSaveTeamAssignments} className="space-y-4 text-xs">
+                      {(() => {
+                        const alreadyIds = new Set(teamForAssignment.members.map((m) => m.id));
+                        const availableMembers = companyMembers.filter((m) => !alreadyIds.has(m.id));
+                        if (availableMembers.length === 0) {
+                          return (
+                            <div className="p-4 rounded-lg bg-zinc-900/60 border border-zinc-800 text-center text-zinc-400 font-mono">
+                              All company members are already assigned to this team, or no members exist yet.
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
+                            {availableMembers.map((m) => {
+                              const checked = selectedMemberIdsForTeam.includes(m.id);
+                              return (
+                                <label
+                                  key={m.id}
+                                  className={`flex items-center justify-between p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                                    checked
+                                      ? 'bg-indigo-950/30 border-indigo-500/60'
+                                      : 'bg-zinc-900/60 border-zinc-800 hover:border-zinc-700'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={(e) => {
+                                        if (e.target.checked) {
+                                          setSelectedMemberIdsForTeam((prev) => [...prev, m.id]);
+                                        } else {
+                                          setSelectedMemberIdsForTeam((prev) => prev.filter((id) => id !== m.id));
+                                        }
+                                      }}
+                                      className="rounded border-zinc-700 bg-zinc-950 text-indigo-500"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="font-medium text-zinc-200 truncate">
+                                        {m.name || m.email.split('@')[0]}
+                                      </div>
+                                      <div className="text-[11px] font-mono text-zinc-400 truncate">
+                                        {m.email}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-400 shrink-0">
+                                    {m.role}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
+
+                      <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                        <button
+                          type="button"
+                          onClick={() => setTeamForAssignment(null)}
+                          className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 font-medium cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={assigningMembers || selectedMemberIdsForTeam.length === 0}
+                          className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition-colors disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                        >
+                          {assigningMembers ? (
+                            <>
+                              <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                              <span>Assigning...</span>
+                            </>
+                          ) : (
+                            <span>Assign Selected ({selectedMemberIdsForTeam.length})</span>
+                          )}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              )}
+
+              {/* MODAL: Delete Team Confirmation */}
+              {teamToDelete && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-5">
+                    <div className="flex items-start gap-4">
+                      <div className="w-10 h-10 rounded-full bg-rose-950/60 border border-rose-800/80 flex items-center justify-center text-rose-400 shrink-0">
+                        <IconTrash className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <h3 className="text-sm font-semibold text-zinc-100">Delete Team</h3>
+                        <p className="text-xs text-zinc-400 leading-relaxed">
+                          Are you sure you want to delete <span className="font-semibold text-zinc-200">&ldquo;{teamToDelete.name}&rdquo;</span>? Members will be unassigned from this team but remain in the company.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                      <button
+                        type="button"
+                        onClick={() => setTeamToDelete(null)}
+                        disabled={deletingTeam}
+                        className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingTeam}
+                        onClick={handleConfirmDeleteTeam}
+                        className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {deletingTeam ? (
+                          <>
+                            <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <span>Deleting...</span>
+                          </>
+                        ) : (
+                          <span>Delete Team</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* =========================================================================
+              VIEW: CONNECTED EMAILS (PER-COMPANY UNIPILE ACCOUNTS)
+          ========================================================================= */}
+          {currentSection === 'connected-emails' && (
+            <div className="space-y-6 max-w-6xl">
+              {currentCompanyRole !== 'owner' ? (
+                <div className="p-8 rounded-xl bg-zinc-900/50 border border-zinc-800/80 text-center space-y-3 max-w-lg mx-auto">
+                  <div className="w-10 h-10 rounded-full bg-rose-950/60 border border-rose-800/80 flex items-center justify-center text-rose-400 mx-auto">
+                    <IconLock className="w-5 h-5" />
+                  </div>
+                  <h3 className="text-sm font-semibold text-zinc-200">Owner Access Only</h3>
+                  <p className="text-xs text-zinc-400">
+                    Unipile accounts and connected email credentials are strictly private to the company owner.
+                  </p>
+                </div>
+              ) : (
+                <>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
+                <div className="flex-1 min-w-0 pr-4">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+                      Connected Emails
+                    </h1>
+                    {company && (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-400 border border-emerald-800/80">
+                        🔒 KEYS_HASH Encrypted
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-1 max-w-2xl leading-relaxed">
+                    Connect Unipile email accounts for {company ? company.name : 'your company'}. Select any connected email when creating Email Campaigns.
+                  </p>
+                </div>
+
+                {company && (
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => { if (token && company) loadMembersAndTeams(company.id, token); }}
+                      className="h-9 px-3.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <IconRefresh className="w-3.5 h-3.5" />
+                      <span>Refresh</span>
+                    </button>
+                    {currentCompanyRole === 'owner' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingUnipileAccount(null);
+                            setUnipileAccountForm({
+                              account_name: '',
+                              unipile_account_id: '',
+                              unipile_dsn: 'https://api.unipile.com',
+                              unipile_api_key: '',
+                            });
+                            setShowUnipileAccountKey(false);
+                            setShowAddUnipileAccountModal(true);
+                          }}
+                          className="h-9 px-3.5 rounded-lg bg-zinc-900 border border-indigo-500/40 hover:border-indigo-400 text-indigo-300 font-medium text-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <IconPlus className="w-3.5 h-3.5" />
+                          <span>Add Unipile Account</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingConnectedEmail(null);
+                            setConnectedEmailForm({
+                              label: '',
+                              email_address: '',
+                              unipile_account_ref_id: unipileAccounts[0]?.id || '',
+                            });
+                            setShowAddConnectedEmailModal(true);
+                          }}
+                          className="h-9 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs transition-colors inline-flex items-center gap-1.5 shadow-sm shadow-indigo-600/30 cursor-pointer"
+                        >
+                          <IconPlus className="w-3.5 h-3.5" />
+                          <span>Connect Email</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {company && (
+                <div className="p-5 rounded-xl bg-zinc-900/50 border border-zinc-800/80 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-zinc-800/70">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-sm font-semibold text-zinc-100">
+                          Unipile Accounts ({unipileAccounts.length})
+                        </h2>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/70">
+                          Mail Send &amp; Fetch Engine
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-zinc-400 mt-1">
+                        Required from Unipile to send &amp; fetch emails: <code className="text-zinc-300">Unipile DSN URL</code>, <code className="text-zinc-300">Account ID</code>, and <code className="text-zinc-300">API Key</code> (encrypted with <code className="text-emerald-400">KEYS_HASH</code> + SHA-256 hashed in DB).
+                      </p>
+                    </div>
+                  </div>
+
+                  {loadingUnipileAccounts ? (
+                    <div className="py-6 text-center text-xs font-mono text-zinc-500 animate-pulse">
+                      Loading Unipile accounts...
+                    </div>
+                  ) : unipileAccounts.length === 0 ? (
+                    <div className="p-5 rounded-lg bg-zinc-950/60 border border-dashed border-zinc-800 text-center space-y-2">
+                      <p className="text-xs text-zinc-400">
+                        No Unipile accounts configured for {company.name} yet.
+                      </p>
+                      {currentCompanyRole === 'owner' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUnipileAccountForm({
+                              account_name: '',
+                              unipile_account_id: '',
+                              unipile_dsn: 'https://api.unipile.com',
+                              unipile_api_key: '',
+                            });
+                            setShowUnipileAccountKey(false);
+                            setShowAddUnipileAccountModal(true);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-medium cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <IconPlus className="w-3.5 h-3.5" />
+                          <span>Add Unipile Account</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {unipileAccounts.map((ua) => (
+                        <div
+                          key={ua.id}
+                          className="p-4 rounded-xl bg-zinc-950/70 border border-zinc-800/80 space-y-3"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-semibold text-zinc-100 truncate">{ua.account_name}</span>
+                                <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-950/60 text-emerald-400 border border-emerald-800/70">
+                                  ● {ua.status}
+                                </span>
+                              </div>
+                              <div className="text-[11px] font-mono text-zinc-400 truncate mt-0.5">
+                                DSN: {ua.unipile_dsn}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {currentCompanyRole === 'owner' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={testingUnipileAccountId === ua.id}
+                                    onClick={() => handleTestUnipileAccount(ua.id)}
+                                    className="px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-[10px] font-mono transition-colors cursor-pointer disabled:opacity-50"
+                                  >
+                                    {testingUnipileAccountId === ua.id ? 'Testing...' : 'Test Ping'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingUnipileAccount(ua);
+                                      setUnipileAccountForm({
+                                        account_name: ua.account_name,
+                                        unipile_account_id: ua.unipile_account_id,
+                                        unipile_dsn: ua.unipile_dsn,
+                                        unipile_api_key: '',
+                                      });
+                                      setShowUnipileAccountKey(false);
+                                      setShowAddUnipileAccountModal(true);
+                                    }}
+                                    className="px-2 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-[10px] font-mono transition-colors cursor-pointer"
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setUnipileAccountToDelete(ua)}
+                                    className="p-1 rounded hover:bg-rose-950/40 text-zinc-500 hover:text-rose-400 transition-colors cursor-pointer"
+                                    title="Remove Unipile account"
+                                  >
+                                    <IconTrash className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 text-[10px] font-mono">
+                            <div className="p-2 rounded bg-zinc-900/70 border border-zinc-800/70">
+                              <span className="text-zinc-500 uppercase block text-[9px]">Account ID</span>
+                              <span className="text-zinc-200 truncate block mt-0.5">{ua.unipile_account_id}</span>
+                            </div>
+                            <div className="p-2 rounded bg-zinc-900/70 border border-zinc-800/70">
+                              <span className="text-zinc-500 uppercase block text-[9px]">API Key (Hashed &amp; Encrypted)</span>
+                              <span className="text-zinc-200 truncate block mt-0.5">{ua.api_key_hint}</span>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!company ? (
+                <div className="p-8 rounded-xl bg-zinc-900/50 border border-zinc-800/80 text-center space-y-3 max-w-lg mx-auto">
+                  <h3 className="text-sm font-semibold text-zinc-200">No Company Selected</h3>
+                  <p className="text-xs text-zinc-400">Create or select a company profile first to connect emails.</p>
+                  <button
+                    type="button"
+                    onClick={() => setCurrentSection('company')}
+                    className="px-4 py-2 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-medium text-xs transition-colors cursor-pointer"
+                  >
+                    Go to Company Setup
+                  </button>
+                </div>
+              ) : loadingConnectedEmails ? (
+                <div className="p-12 text-center text-xs font-mono text-zinc-500 animate-pulse">
+                  Loading connected emails...
+                </div>
+              ) : connectedEmails.length === 0 ? (
+                <div className="p-10 rounded-2xl bg-zinc-900/30 border border-dashed border-zinc-800 text-center space-y-4 max-w-xl mx-auto">
+                  <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mx-auto text-indigo-400">
+                    <IconMailOpen className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-semibold text-zinc-200">No Connected Emails Yet</h3>
+                    <p className="text-xs text-zinc-400 mt-1 max-w-sm mx-auto">
+                      {currentCompanyRole === 'owner'
+                        ? `Connect an email account for ${company.name} so you can select it directly when creating Email Campaigns.`
+                        : `Only the company owner can connect email accounts for ${company.name}.`}
+                    </p>
+                  </div>
+                  {currentCompanyRole === 'owner' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConnectedEmailForm({
+                          label: '',
+                          email_address: '',
+                          unipile_account_ref_id: unipileAccounts[0]?.id || '',
+                        });
+                        setShowAddConnectedEmailModal(true);
+                      }}
+                      className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <IconPlus className="w-3.5 h-3.5" />
+                      <span>Connect First Email</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {connectedEmails.map((ce) => (
+                    <div
+                      key={ce.id}
+                      className="p-5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 hover:border-zinc-700/80 transition-all space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-semibold text-zinc-100 truncate">
+                              {ce.label || ce.email_address}
+                            </span>
+                            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-400 border border-emerald-800/70">
+                              ● {ce.status}
+                            </span>
+                          </div>
+                          <div className="text-xs font-mono text-indigo-300 mt-1 truncate">
+                            {ce.email_address}
+                          </div>
+                        </div>
+
+                        {currentCompanyRole === 'owner' && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingConnectedEmail(ce);
+                                setConnectedEmailForm({
+                                  label: ce.label || '',
+                                  email_address: ce.email_address,
+                                  unipile_account_ref_id: ce.unipile_account_ref_id || unipileAccounts[0]?.id || '',
+                                });
+                                setShowAddConnectedEmailModal(true);
+                              }}
+                              className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-mono transition-colors cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConnectedEmailToDelete(ce)}
+                              className="p-1.5 rounded-lg hover:bg-rose-950/40 text-zinc-500 hover:text-rose-400 transition-colors cursor-pointer"
+                              title="Disconnect email"
+                            >
+                              <IconTrash className="w-4 h-4" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5 text-[11px] font-mono pt-2 border-t border-zinc-800/70">
+                        <div className="p-2 rounded bg-zinc-950/70 border border-zinc-800/70">
+                          <span className="text-[9px] text-zinc-500 uppercase block">Unipile Account ID</span>
+                          <span className="text-zinc-200 truncate block mt-0.5">{ce.unipile_account_id}</span>
+                        </div>
+                        <div className="p-2 rounded bg-zinc-950/70 border border-zinc-800/70">
+                          <span className="text-[9px] text-zinc-500 uppercase block">API Key</span>
+                          <span className="text-zinc-200 truncate block mt-0.5">{ce.unipile_key_hint}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* MODAL: Connect / Edit Email */}
+              {showAddConnectedEmailModal && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+                      <div>
+                        <h2 className="text-base font-semibold text-zinc-100">
+                          {editingConnectedEmail ? 'Edit Connected Email' : 'Connect Email Account'}
+                        </h2>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          {editingConnectedEmail
+                            ? `Update email details or linked Unipile account for ${company?.name}.`
+                            : `Link an email account to a Unipile account for ${company?.name}.`}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddConnectedEmailModal(false);
+                          setEditingConnectedEmail(null);
+                        }}
+                        className="text-zinc-400 hover:text-white p-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleSaveConnectedEmail} className="space-y-3.5 text-xs">
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Link to Unipile Account *
+                        </label>
+                        {unipileAccounts.length === 0 ? (
+                          <div className="p-3 rounded-lg bg-zinc-900 border border-amber-900/60 text-amber-300 flex items-center justify-between gap-2">
+                            <span>⚠️ Add a Unipile account first.</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowAddConnectedEmailModal(false);
+                                setShowAddUnipileAccountModal(true);
+                              }}
+                              className="text-amber-200 underline font-medium hover:text-white shrink-0 cursor-pointer"
+                            >
+                              Add Unipile Account →
+                            </button>
+                          </div>
+                        ) : (
+                          <select
+                            required
+                            value={connectedEmailForm.unipile_account_ref_id || unipileAccounts[0]?.id || ''}
+                            onChange={(e) => setConnectedEmailForm({ ...connectedEmailForm, unipile_account_ref_id: e.target.value })}
+                            className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 font-mono focus:border-indigo-500 focus:outline-none cursor-pointer"
+                          >
+                            {unipileAccounts.map((ua) => (
+                              <option key={ua.id} value={ua.id}>
+                                {ua.account_name} ({ua.unipile_account_id})
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Label (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. Support Inbox, Sales Outreach"
+                          value={connectedEmailForm.label}
+                          onChange={(e) => setConnectedEmailForm({ ...connectedEmailForm, label: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Email Address *
+                        </label>
+                        <input
+                          type="email"
+                          required
+                          placeholder="support@company.com"
+                          value={connectedEmailForm.email_address}
+                          onChange={(e) => setConnectedEmailForm({ ...connectedEmailForm, email_address: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddConnectedEmailModal(false)}
+                          className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 font-medium cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingConnectedEmail || unipileAccounts.length === 0}
+                          className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition-colors disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                        >
+                          {savingConnectedEmail ? (
+                            <>
+                              <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                              <span>Linking...</span>
+                            </>
+                          ) : (
+                            <span>Save Connected Email</span>
+                          )}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              )}
+
+              {/* MODAL: Delete Connected Email Confirmation */}
+              {connectedEmailToDelete && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-5">
+                    <div className="flex items-start gap-4">
+                      <div className="w-10 h-10 rounded-full bg-rose-950/60 border border-rose-800/80 flex items-center justify-center text-rose-400 shrink-0">
+                        <IconTrash className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <h3 className="text-sm font-semibold text-zinc-100">Disconnect Email</h3>
+                        <p className="text-xs text-zinc-400 leading-relaxed">
+                          Are you sure you want to remove <span className="font-semibold text-zinc-200">{connectedEmailToDelete.email_address}</span> from {company?.name}?
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                      <button
+                        type="button"
+                        onClick={() => setConnectedEmailToDelete(null)}
+                        disabled={deletingConnectedEmail}
+                        className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingConnectedEmail}
+                        onClick={handleConfirmDeleteConnectedEmail}
+                        className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {deletingConnectedEmail ? (
+                          <>
+                            <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <span>Removing...</span>
+                          </>
+                        ) : (
+                          <span>Remove Email</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* MODAL: Add / Edit Unipile Account */}
+              {showAddUnipileAccountModal && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+                      <div>
+                        <h2 className="text-base font-semibold text-zinc-100">
+                          {editingUnipileAccount ? 'Edit Unipile Account' : 'Add Unipile Account'}
+                        </h2>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          {editingUnipileAccount
+                            ? `Update Unipile credentials for ${company?.name}.`
+                            : `Configure Unipile DSN, Account ID & API Key for ${company?.name}.`}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddUnipileAccountModal(false);
+                          setEditingUnipileAccount(null);
+                        }}
+                        className="text-zinc-400 hover:text-white p-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleSaveUnipileAccount} className="space-y-3.5 text-xs">
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Account Label *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="e.g. Primary Workspace Unipile"
+                          value={unipileAccountForm.account_name}
+                          onChange={(e) => setUnipileAccountForm({ ...unipileAccountForm, account_name: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Unipile DSN URL *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="https://api1.unipile.com:13111"
+                          value={unipileAccountForm.unipile_dsn}
+                          onChange={(e) => setUnipileAccountForm({ ...unipileAccountForm, unipile_dsn: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Unipile Account ID *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="e.g. acc_123456"
+                          value={unipileAccountForm.unipile_account_id}
+                          onChange={(e) => setUnipileAccountForm({ ...unipileAccountForm, unipile_account_id: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Unipile API Key {editingUnipileAccount ? '(Leave blank to keep current)' : '*'}
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showUnipileAccountKey ? 'text' : 'password'}
+                            required={!editingUnipileAccount}
+                            placeholder={
+                              editingUnipileAccount
+                                ? `Current: ${editingUnipileAccount.api_key_hint}`
+                                : 'Paste Unipile API Key'
+                            }
+                            value={unipileAccountForm.unipile_api_key}
+                            onChange={(e) => setUnipileAccountForm({ ...unipileAccountForm, unipile_api_key: e.target.value })}
+                            className="w-full px-3 py-2 pr-9 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowUnipileAccountKey(!showUnipileAccountKey)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                          >
+                            {showUnipileAccountKey ? <IconEyeOff /> : <IconEye />}
+                          </button>
+                        </div>
+                        <p className="text-[10px] font-mono text-emerald-400/90 mt-1">
+                          🔒 Stored AES-256 encrypted (KEYS_HASH) + SHA-256 hashed in PostgreSQL.
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddUnipileAccountModal(false)}
+                          className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 font-medium cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingUnipileAccount}
+                          className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition-colors disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                        >
+                          {savingUnipileAccount ? (
+                            <>
+                              <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                              <span>Saving...</span>
+                            </>
+                          ) : (
+                            <span>Save Unipile Account</span>
+                          )}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              )}
+
+              {/* MODAL: Delete Unipile Account Confirmation */}
+              {unipileAccountToDelete && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-5">
+                    <div className="flex items-start gap-4">
+                      <div className="w-10 h-10 rounded-full bg-rose-950/60 border border-rose-800/80 flex items-center justify-center text-rose-400 shrink-0">
+                        <IconTrash className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <h3 className="text-sm font-semibold text-zinc-100">Remove Unipile Account</h3>
+                        <p className="text-xs text-zinc-400 leading-relaxed">
+                          Are you sure you want to remove <span className="font-semibold text-zinc-200">{unipileAccountToDelete.account_name}</span> ({unipileAccountToDelete.unipile_account_id})?
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                      <button
+                        type="button"
+                        onClick={() => setUnipileAccountToDelete(null)}
+                        disabled={deletingUnipileAccount}
+                        className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingUnipileAccount}
+                        onClick={handleConfirmDeleteUnipileAccount}
+                        className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {deletingUnipileAccount ? (
+                          <>
+                            <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <span>Removing...</span>
+                          </>
+                        ) : (
+                          <span>Remove Account</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* =========================================================================
+              VIEW: UNIFIED INBOX / ALL INCOMING MAILS (TEAM-WIDE)
+          ========================================================================= */}
+          {currentSection === 'inbox' && (
+            <div className="space-y-6 max-w-6xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
+                <div className="flex-1 min-w-0 pr-4">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+                      Inbox &amp; Incoming Mails
+                    </h1>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/80">
+                      {companyMails.length} {companyMails.length === 1 ? 'Mail' : 'Mails'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-1 max-w-2xl leading-relaxed">
+                    View all incoming emails and AI-generated replies for {company ? company.name : 'your company'}.
+                  </p>
+                </div>
+
+                {company && (
+                  <div className="flex items-center gap-2 self-start sm:self-auto">
+                    <button
+                      type="button"
+                      disabled={syncingUnipileEmails}
+                      onClick={handleSyncUnipileEmails}
+                      className="h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {syncingUnipileEmails ? (
+                        <>
+                          <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                          <span>Syncing Unipile...</span>
+                        </>
+                      ) : (
+                        <>
+                          <IconMailOpen className="w-3.5 h-3.5" />
+                          <span>Sync from Unipile</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { if (token && company) loadMembersAndTeams(company.id, token); }}
+                      className="h-9 px-3.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <IconRefresh className="w-3.5 h-3.5" />
+                      <span>Refresh</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Team Inbox Filter Pills */}
+              {((company?.my_role === 'owner' || company?.my_role === 'admin' ? companyTeams : myAssignedTeams).length > 0) && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 mr-1">
+                    Team Inbox:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedInboxTeamId('all')}
+                    className={`px-3 py-1 rounded-full text-xs font-mono border transition-colors cursor-pointer ${
+                      selectedInboxTeamId === 'all'
+                        ? 'bg-indigo-600/20 text-indigo-300 border-indigo-500/60'
+                        : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:border-zinc-700'
+                    }`}
+                  >
+                    All Team Inboxes
+                  </button>
+                  {(company?.my_role === 'owner' || company?.my_role === 'admin' ? companyTeams : myAssignedTeams).map((team) => (
+                    <button
+                      key={team.id}
+                      type="button"
+                      onClick={() => setSelectedInboxTeamId(team.id)}
+                      className={`px-3 py-1 rounded-full text-xs font-mono border transition-colors cursor-pointer ${
+                        selectedInboxTeamId === team.id
+                          ? 'bg-indigo-600/20 text-indigo-300 border-indigo-500/60'
+                          : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:border-zinc-700'
+                      }`}
+                    >
+                      {team.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {loadingCompanyMails ? (
+                <div className="p-12 text-center text-xs font-mono text-zinc-500 animate-pulse">
+                  Loading incoming emails...
+                </div>
+              ) : companyMails.length === 0 ? (
+                <div className="p-10 rounded-2xl bg-zinc-900/30 border border-dashed border-zinc-800 text-center space-y-3 max-w-xl mx-auto">
+                  <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mx-auto text-indigo-400">
+                    <IconMailOpen className="w-6 h-6" />
+                  </div>
+                  <h3 className="text-sm font-semibold text-zinc-200">No Incoming Mails Yet</h3>
+                  <p className="text-xs text-zinc-400 max-w-sm mx-auto">
+                    Click &ldquo;Sync from Unipile&rdquo; to pull recent emails or route incoming Unipile webhooks to your team inboxes.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-[520px]">
+                  {/* Left Pane: Mail List */}
+                  <div className="lg:col-span-5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 flex flex-col overflow-hidden">
+                    <div className="p-3 border-b border-zinc-800/80">
+                      <input
+                        type="text"
+                        placeholder="Search by sender, subject, or preview..."
+                        value={mailSearchQuery}
+                        onChange={(e) => setMailSearchQuery(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/60 max-h-[540px]">
+                      {companyMails
+                        .filter((m) => {
+                          if (selectedInboxTeamId !== 'all' && m.team_id !== selectedInboxTeamId) return false;
+                          if (!mailSearchQuery.trim()) return true;
+                          const q = mailSearchQuery.toLowerCase();
+                          return (
+                            m.from_email?.toLowerCase().includes(q) ||
+                            m.from_name?.toLowerCase().includes(q) ||
+                            m.subject?.toLowerCase().includes(q) ||
+                            m.snippet?.toLowerCase().includes(q) ||
+                            m.body?.toLowerCase().includes(q)
+                          );
+                        })
+                        .map((mail) => (
+                          <button
+                            key={mail.id}
+                            type="button"
+                            onClick={() => handleOpenCompanyMail(mail)}
+                            className={`w-full text-left p-3.5 transition-colors cursor-pointer space-y-1 ${
+                              selectedCompanyMail?.id === mail.id
+                                ? 'bg-indigo-950/30 border-l-2 border-indigo-500'
+                                : 'hover:bg-zinc-900/90'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-zinc-100 truncate">
+                                {mail.from_name || mail.from_email || 'Unknown Sender'}
+                              </span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {mail.team_name && (
+                                  <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700">
+                                    {mail.team_name}
+                                  </span>
+                                )}
+                                <span
+                                  className={`text-[9px] font-mono px-1.5 py-0.5 rounded-full ${
+                                    mail.reply_status === 'replied'
+                                      ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-800/70'
+                                      : 'bg-indigo-950/60 text-indigo-300 border border-indigo-800/70'
+                                  }`}
+                                >
+                                  {mail.reply_status}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="text-xs font-medium text-zinc-200 truncate">{mail.subject}</div>
+                            <div className="text-[11px] font-mono text-zinc-500 truncate">
+                              {mail.snippet || mail.body}
+                            </div>
+                            <div className="flex items-center justify-between text-[10px] font-mono text-zinc-600 pt-0.5">
+                              <span>{mail.campaign_name || 'Unipile Inbox'}</span>
+                              <span>{new Date(mail.created_at).toLocaleString()}</span>
+                            </div>
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+
+                  {/* Right Pane: Mail Reader */}
+                  <div className="lg:col-span-7 rounded-xl bg-zinc-900/60 border border-zinc-800/80 p-5 flex flex-col space-y-4">
+                    {!selectedCompanyMail ? (
+                      <div className="flex-1 flex items-center justify-center text-xs font-mono text-zinc-500">
+                        Select an email on the left to read its full content.
+                      </div>
+                    ) : (
+                      <>
+                        <div className="pb-3 border-b border-zinc-800 space-y-1.5">
+                          <div className="flex items-start justify-between gap-3">
+                            <h2 className="text-base font-semibold text-zinc-100 leading-snug">
+                              {selectedCompanyMail.subject}
+                            </h2>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {companyMailSource && !loadingCompanyMailDetail && (
+                                <span
+                                  className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                                    companyMailSource === 'unipile_live'
+                                      ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/70'
+                                      : 'bg-zinc-900 text-zinc-400 border-zinc-700'
+                                  }`}
+                                >
+                                  {companyMailSource === 'unipile_live' ? '● Live from Unipile' : '● Stored in DB'}
+                                </span>
+                              )}
+                              <span
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
+                                  selectedCompanyMail.reply_status === 'replied'
+                                    ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-800/70'
+                                    : 'bg-indigo-950/60 text-indigo-300 border border-indigo-800/70'
+                                }`}
+                              >
+                                {selectedCompanyMail.reply_status}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="text-xs font-mono text-zinc-400 flex flex-wrap gap-x-4 gap-y-1">
+                            <span>
+                              From:{' '}
+                              <span className="text-zinc-200">
+                                {selectedCompanyMail.from_name
+                                  ? `${selectedCompanyMail.from_name} <${selectedCompanyMail.from_email}>`
+                                  : selectedCompanyMail.from_email}
+                              </span>
+                            </span>
+                            {selectedCompanyMail.to_email && (
+                              <span>
+                                To: <span className="text-zinc-300">{selectedCompanyMail.to_email}</span>
+                              </span>
+                            )}
+                            <span>{new Date(selectedCompanyMail.created_at).toLocaleString()}</span>
+                          </div>
+                          <div className="flex items-center gap-3 flex-wrap">
+                            {selectedCompanyMail.campaign_name && (
+                              <span className="text-[10px] font-mono text-indigo-300">
+                                Source: {selectedCompanyMail.campaign_name}
+                              </span>
+                            )}
+                            {selectedCompanyMail.team_name && (
+                              <span className="text-[10px] font-mono text-emerald-300">
+                                Team Inbox: {selectedCompanyMail.team_name}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="space-y-2 flex-1 overflow-y-auto max-h-[380px] pr-1">
+                          {loadingCompanyMailDetail ? (
+                            <div className="p-8 rounded-lg bg-zinc-950 border border-zinc-800/80 flex items-center justify-center gap-2 text-xs font-mono text-zinc-400">
+                              <div className="w-4 h-4 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+                              <span>Fetching full email content from Unipile...</span>
+                            </div>
+                          ) : (
+                            <div className="p-3.5 rounded-lg bg-zinc-950 border border-zinc-800/80 text-xs text-zinc-200 whitespace-pre-wrap leading-relaxed font-sans">
+                              {selectedCompanyMail.body || selectedCompanyMail.snippet || 'No email body available.'}
+                            </div>
+                          )}
+
+                          {selectedCompanyMail.ai_generated_reply && (
+                            <div className="p-3.5 rounded-lg bg-indigo-950/25 border border-indigo-800/50 space-y-1.5">
+                              <div className="flex items-center justify-between text-[10px] font-mono uppercase text-indigo-300 font-semibold">
+                                <span>AI Generated Reply</span>
+                                {selectedCompanyMail.ai_model_used && (
+                                  <span className="text-indigo-400">Model: {selectedCompanyMail.ai_model_used}</span>
+                                )}
+                              </div>
+                              <div className="text-xs text-indigo-100 whitespace-pre-wrap leading-relaxed font-sans">
+                                {selectedCompanyMail.ai_generated_reply}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
               )}
             </div>
           )}
@@ -3278,7 +6341,7 @@ export default function DashboardPage() {
                             </span>
                             <span>•</span>
                             <span className="text-zinc-400">
-                              AI Engine: <span className="text-zinc-300">Gemini 3.1 Flash Lite</span>
+                              AI Engine: <span className="text-zinc-300">{aiModels[0]?.name || 'Gemini 3.1 Flash Lite'}</span>
                             </span>
                             {company.website && (
                               <>
@@ -3329,7 +6392,7 @@ export default function DashboardPage() {
                       </div>
                       <div className="flex items-center gap-1.5">
                         <span className="text-emerald-400">✓</span>
-                        <span>Gemini 3.1 Flash Lite</span>
+                        <span>{aiModels[0]?.name ? `${aiModels[0].name} Inference` : 'Gemini 3.1 Flash Lite'}</span>
                       </div>
                       <div className="flex items-center gap-1.5">
                         <span className="text-emerald-400">✓</span>
@@ -3390,8 +6453,52 @@ export default function DashboardPage() {
                     </div>
                   )}
 
+                  {/* Prominent Policy Selector Dropdown Bar */}
+                  <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900/90 border border-zinc-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400 font-bold text-sm shrink-0 shadow-inner">
+                        <IconFileText className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <label className="text-xs font-semibold text-zinc-100 uppercase tracking-wider">
+                            Active Policy / Knowledge Scope:
+                          </label>
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/70 text-indigo-300 border border-indigo-800/70">
+                            {selectedChatbotPolicyId === 'all'
+                              ? `All Company Policies (${policies.length} Documents)`
+                              : `Single Policy: ${policies.find((p) => p.id === selectedChatbotPolicyId)?.title || 'Selected'}`}
+                          </span>
+                        </div>
+                        <p className="text-xs text-zinc-400 truncate">
+                          Select a policy from the dropdown below to view its dedicated webpage embed code, chatbot link, and inspect its vectorized content.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 self-stretch md:self-auto shrink-0">
+                      <select
+                        value={selectedChatbotPolicyId}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSelectedChatbotPolicyId(val);
+                          setSelectedTesterPolicyId(val);
+                          handleSwitchTesterPolicy(val);
+                        }}
+                        className="w-full md:w-auto min-w-[280px] h-10 px-3.5 py-1.5 rounded-xl bg-zinc-950 border border-zinc-700 hover:border-indigo-500 focus:border-indigo-500 text-xs font-semibold text-zinc-100 cursor-pointer shadow-lg transition-all focus:outline-none"
+                      >
+                        <option value="all">🏢 All Company Policies (Master Chatbot • {policies.length} Documents)</option>
+                        {policies.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            📄 {p.title} ({p.file_name})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    {/* Left Column: API Key Manager & Script Embed */}
+                    {/* Left Column: Embed Code, Policy Content, and API Keys */}
                     <div className="space-y-5">
                       {/* Alert Feedback */}
                       {chatbotKeyFeedback && (
@@ -3407,19 +6514,315 @@ export default function DashboardPage() {
                         </div>
                       )}
 
-                      {/* Generate Key Form Card */}
+                      {/* 1. THE CODE: 1-Line HTML Embed Code Card */}
+                      <div className="p-5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 space-y-4">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-300 font-semibold">
+                              1-Line HTML Embed Code
+                            </span>
+                            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-800">
+                              {selectedChatbotPolicyId === 'all'
+                                ? 'Global Website Chatbot'
+                                : `Dedicated: ${policies.find((p) => p.id === selectedChatbotPolicyId)?.title || 'Single Policy'}`}
+                            </span>
+                          </div>
+                          {hasUserAiKey ? (
+                            <span className="text-[10px] font-mono text-indigo-400">Plug &amp; Play</span>
+                          ) : (
+                            <span className="text-[10px] font-mono text-amber-400 font-semibold">🔒 Key Required</span>
+                          )}
+                        </div>
+
+                        {/* Embed Implementation Advice */}
+                        <div className="p-3 rounded-lg bg-zinc-950/70 border border-zinc-800/80 text-xs">
+                          <p className="text-zinc-300 text-[11px] leading-relaxed">
+                            {selectedChatbotPolicyId === 'all' ? (
+                              <span>
+                                <strong className="text-zinc-100">Global Website Embed:</strong> Paste this single tag before the closing <code className="text-indigo-400">&lt;/body&gt;</code> tag of your website. The floating chatbot will answer customer queries across all company policy documents.
+                              </span>
+                            ) : (
+                              <span>
+                                <strong className="text-indigo-300">Dedicated Page Embed:</strong> Paste this tag on your website&apos;s specific page (e.g. <code className="text-indigo-400 font-mono">/{policies.find((p) => p.id === selectedChatbotPolicyId)?.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'policy'}</code>). Responses will be strictly constrained to &ldquo;{policies.find((p) => p.id === selectedChatbotPolicyId)?.title}&rdquo;.
+                              </span>
+                            )}
+                          </p>
+                        </div>
+
+                        {!hasUserAiKey ? (
+                          <div className="p-4 rounded-lg bg-zinc-950 border border-amber-900/60 space-y-3">
+                            <div className="flex items-center gap-2 text-amber-300 text-xs font-semibold">
+                              <span className="text-amber-400">⚠️</span>
+                              <span>AI Model Required Before Script Implementation</span>
+                            </div>
+                            <p className="text-zinc-400 text-xs leading-relaxed">
+                              Please configure an active AI Model in the &ldquo;AI Models&rdquo; tab before you can implement or embed this chatbot script. The script requires an active model to query Pinecone and generate AI responses.
+                            </p>
+                            <button
+                              onClick={() => setCurrentSection('models')}
+                              className="w-full py-2 rounded-md bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs transition-colors cursor-pointer flex items-center justify-center gap-2"
+                            >
+                              <IconKey className="w-3.5 h-3.5" />
+                              <span>Add AI Model in Models Tab to Unlock</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="relative bg-zinc-950 p-3 rounded-lg border border-zinc-800 font-mono text-xs shadow-inner">
+                            <pre className="text-zinc-300 text-[11px] whitespace-pre-wrap break-all selection:bg-zinc-800">
+{getEmbedScriptCode(
+  selectedChatbotPolicyId,
+  policies.find((p) => p.id === selectedChatbotPolicyId)?.title
+)}
+                            </pre>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const activePolicy = policies.find((p) => p.id === selectedChatbotPolicyId);
+                                const code = getEmbedScriptCode(selectedChatbotPolicyId, activePolicy?.title);
+                                navigator.clipboard.writeText(code);
+                                setCopiedEmbedScript(true);
+                                setTimeout(() => setCopiedEmbedScript(false), 2000);
+                                toast.success(
+                                  selectedChatbotPolicyId === 'all'
+                                    ? 'Copied global embed code!'
+                                    : `Copied embed code for "${activePolicy?.title || 'policy'}"!`
+                                );
+                              }}
+                              className="mt-3 w-full py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                            >
+                              {copiedEmbedScript ? <IconCheck className="text-emerald-400" /> : <IconCopy />}
+                              <span>{copiedEmbedScript ? 'Copied Embed Code!' : 'Copy Embed Script Tag'}</span>
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Direct Shareable Link Strip */}
+                        <div className="pt-2 border-t border-zinc-800/80 space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+                              Standalone Chatbot URL
+                            </span>
+                            <span className="text-[10px] font-mono text-emerald-400">Direct Link</span>
+                          </div>
+                          <div className="bg-zinc-950 p-2 rounded-md border border-zinc-800 text-[11px] font-mono text-zinc-300 break-all select-all flex items-center justify-between gap-2">
+                            <span className="truncate">
+                              {getDirectChatbotUrl(
+                                selectedChatbotPolicyId,
+                                policies.find((p) => p.id === selectedChatbotPolicyId)?.title
+                              )}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const activePolicy = policies.find((p) => p.id === selectedChatbotPolicyId);
+                                const url = getDirectChatbotUrl(selectedChatbotPolicyId, activePolicy?.title);
+                                navigator.clipboard.writeText(url);
+                                setCopiedDirectChatLink(true);
+                                setTimeout(() => setCopiedDirectChatLink(false), 2000);
+                                toast.success('Direct Chatbot URL copied!');
+                              }}
+                              className="flex-1 py-1.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              {copiedDirectChatLink ? <IconCheck className="text-emerald-400" /> : <IconCopy />}
+                              <span>{copiedDirectChatLink ? 'Copied Link' : 'Copy Chatbot Link'}</span>
+                            </button>
+                            <a
+                              href={getDirectChatbotUrl(
+                                selectedChatbotPolicyId,
+                                policies.find((p) => p.id === selectedChatbotPolicyId)?.title
+                              )}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="px-3.5 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                            >
+                              <span>Open Chat ↗</span>
+                            </a>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 2. THE CONTENT: Policy Content & Knowledge Base Inspector Card */}
+                      <div className="p-5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 space-y-4">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <IconFileText className="w-4 h-4 text-indigo-400" />
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-300 font-semibold">
+                              {selectedChatbotPolicyId !== 'all'
+                                ? `Policy Content: ${policies.find((p) => p.id === selectedChatbotPolicyId)?.title}`
+                                : `Knowledge Base Content (${policies.length} Policies)`}
+                            </span>
+                          </div>
+                          {selectedChatbotPolicyId !== 'all' ? (
+                            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950 text-indigo-300 border border-indigo-800">
+                              {policies.find((p) => p.id === selectedChatbotPolicyId)?.chunk_count || 1} Chunks in Pinecone
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-mono text-emerald-400">
+                              Master Vector Store
+                            </span>
+                          )}
+                        </div>
+
+                        {selectedChatbotPolicyId !== 'all' ? (
+                          (() => {
+                            const curPol = policies.find((p) => p.id === selectedChatbotPolicyId);
+                            if (!curPol) return null;
+                            return (
+                              <div className="space-y-3">
+                                {/* Policy Metadata Ribbon */}
+                                <div className="p-3 rounded-lg bg-zinc-950/80 border border-zinc-800/80 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                                  <div>
+                                    <span className="text-[10px] font-mono text-zinc-500 uppercase block">File Name</span>
+                                    <span className="text-zinc-200 font-mono text-[11px] truncate block" title={curPol.file_name}>
+                                      {curPol.file_name}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-[10px] font-mono text-zinc-500 uppercase block">File Size</span>
+                                    <span className="text-zinc-200 font-mono text-[11px] block">
+                                      {curPol.file_size || 'N/A'}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-[10px] font-mono text-zinc-500 uppercase block">Vector Status</span>
+                                    <span className="text-emerald-400 font-mono text-[11px] block flex items-center gap-1">
+                                      <span>✓</span> {curPol.status === 'indexed' ? 'Indexed in Pinecone' : 'Vectorized'}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-end">
+                                    {curPol.r2_url ? (
+                                      <a
+                                        href={curPol.r2_url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium transition-colors flex items-center gap-1 border border-zinc-700 cursor-pointer shadow-sm"
+                                      >
+                                        <span>R2 PDF</span>
+                                        <IconExternalLink className="w-3 h-3 text-indigo-400" />
+                                      </a>
+                                    ) : (
+                                      <span className="text-[10px] font-mono text-zinc-500">Stored in R2</span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* Extracted Policy Content Preview Box */}
+                                <div className="space-y-2">
+                                  <div className="flex items-center justify-between text-xs">
+                                    <span className="text-[11px] font-mono text-zinc-400">
+                                      Document Text / Extracted Content:
+                                    </span>
+                                    <div className="flex items-center gap-2">
+                                      {policyContent && (
+                                        <span className="text-[10px] font-mono text-zinc-500">
+                                          {policyContent.split(/\s+/).filter(Boolean).length} words
+                                        </span>
+                                      )}
+                                      {policyContent && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            navigator.clipboard.writeText(policyContent);
+                                            setCopiedPolicyContent(true);
+                                            setTimeout(() => setCopiedPolicyContent(false), 2000);
+                                            toast.success(`Copied content for "${curPol.title}"`);
+                                          }}
+                                          className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[10px] font-mono transition-colors flex items-center gap-1 cursor-pointer"
+                                        >
+                                          {copiedPolicyContent ? <IconCheck className="text-emerald-400" /> : <IconCopy />}
+                                          <span>{copiedPolicyContent ? 'Copied' : 'Copy Content'}</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {loadingPolicyContent ? (
+                                    <div className="h-40 rounded-lg bg-zinc-950 border border-zinc-800 flex items-center justify-center gap-2 text-zinc-500 text-xs font-mono">
+                                      <div className="w-4 h-4 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+                                      <span>Fetching policy content from Pinecone &amp; R2...</span>
+                                    </div>
+                                  ) : policyContent ? (
+                                    <div className="relative rounded-lg bg-zinc-950 border border-zinc-800 p-3 max-h-56 overflow-y-auto font-mono text-xs text-zinc-300 whitespace-pre-wrap leading-relaxed select-text shadow-inner">
+                                      {policyContent}
+                                    </div>
+                                  ) : (
+                                    <div className="p-4 rounded-lg bg-zinc-950/90 border border-zinc-800/80 text-xs text-zinc-400 space-y-2">
+                                      <div className="flex items-center gap-2 text-zinc-300 font-medium">
+                                        <IconFileText className="w-4 h-4 text-indigo-400" />
+                                        <span>Document Vectorized in Pinecone DB</span>
+                                      </div>
+                                      <p className="text-zinc-400 leading-relaxed text-[11px]">
+                                        This document was vectorized into <span className="text-zinc-200 font-mono font-medium">{curPol.chunk_count || 1} vector chunks</span> and indexed into your Pinecone namespace. AI queries will retrieve semantic matches directly from this document.
+                                      </p>
+                                      {curPol.r2_url && (
+                                        <a
+                                          href={curPol.r2_url}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="inline-flex items-center gap-1.5 text-[11px] text-indigo-400 hover:text-indigo-300 font-medium underline"
+                                        >
+                                          <span>View original uploaded PDF file in Cloudflare R2</span>
+                                          <IconExternalLink className="w-3 h-3" />
+                                        </a>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })()
+                        ) : (
+                          /* All Policies Overview */
+                          <div className="space-y-3">
+                            <div className="p-3 rounded-lg bg-zinc-950/80 border border-zinc-800/80 text-xs text-zinc-400 leading-relaxed">
+                              Currently viewing the <span className="text-zinc-200 font-medium">Master Company Chatbot</span>. When embedded, it answers queries referencing all <span className="text-zinc-200 font-medium">{policies.length} uploaded policies</span>.
+                            </div>
+
+                            <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                              {policies.map((p) => (
+                                <div
+                                  key={p.id}
+                                  onClick={() => {
+                                    setSelectedChatbotPolicyId(p.id);
+                                    setSelectedTesterPolicyId(p.id);
+                                    handleSwitchTesterPolicy(p.id);
+                                  }}
+                                  className="p-2.5 rounded-lg bg-zinc-950/60 border border-zinc-800/80 hover:border-zinc-700 flex items-center justify-between gap-3 text-xs cursor-pointer group transition-all"
+                                >
+                                  <div className="min-w-0 flex items-center gap-2">
+                                    <IconFileText className="w-3.5 h-3.5 text-zinc-500 group-hover:text-indigo-400 transition-colors shrink-0" />
+                                    <div className="min-w-0">
+                                      <span className="font-medium text-zinc-200 group-hover:text-white truncate block">
+                                        {p.title}
+                                      </span>
+                                      <span className="text-[10px] font-mono text-zinc-500 truncate block">
+                                        {p.file_name} • {p.chunk_count || 1} chunks • {p.file_size || ''}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <span className="text-[10px] font-mono text-indigo-400 group-hover:underline shrink-0">
+                                    Select &amp; View Code →
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 3. API KEY MANAGER: Active API Keys & Generator (Compact) */}
                       <div className="p-5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 space-y-3">
                         <div className="flex items-center justify-between">
                           <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
-                            Generate API Key for {company.name}
+                            Chatbot API Keys for {company.name} ({1 + chatbotKeys.length})
                           </span>
-                          <span className="text-[10px] font-mono text-emerald-400">Company Scoped</span>
+                          <span className="text-[10px] font-mono text-zinc-500">Live Auth</span>
                         </div>
-                        <p className="text-xs text-zinc-400 leading-relaxed">
-                          Generate authentication keys strictly bound to <span className="text-zinc-200 font-medium">{company.name}</span>. Queries using these keys will only access {company.name}&apos;s policy documents in Pinecone.
-                        </p>
 
-                        <form onSubmit={handleCreateChatbotKey} className="flex gap-2 pt-1">
+                        {/* Quick Key Generator */}
+                        <form onSubmit={handleCreateChatbotKey} className="flex gap-2">
                           <input
                             type="text"
                             required
@@ -3427,46 +6830,39 @@ export default function DashboardPage() {
                             placeholder={!hasActiveSubscription ? "Subscription required to generate chatbot keys" : hasUserAiKey ? `Key label e.g. ${company.name} Main Website, Support Desk...` : "Configure AI Model in Models tab first"}
                             value={newChatbotKeyName}
                             onChange={(e) => setNewChatbotKeyName(e.target.value)}
-                            className="flex-1 px-3 py-2 rounded-md bg-zinc-950 border border-zinc-800 focus:border-zinc-600 focus:outline-none text-zinc-100 placeholder:text-zinc-600 font-sans text-xs disabled:opacity-50"
+                            className="flex-1 px-3 py-1.5 rounded-md bg-zinc-950 border border-zinc-800 focus:border-zinc-600 focus:outline-none text-zinc-100 placeholder:text-zinc-600 font-sans text-xs disabled:opacity-50"
                           />
                           <button
                             type="submit"
                             disabled={creatingChatbotKey || !newChatbotKeyName.trim() || !hasUserAiKey || !hasActiveSubscription}
-                            className="px-4 py-2 rounded-md bg-zinc-100 text-zinc-950 hover:bg-white font-medium text-xs transition-colors disabled:opacity-50 shrink-0 flex items-center gap-1.5 cursor-pointer"
+                            className="px-3 py-1.5 rounded-md bg-zinc-100 text-zinc-950 hover:bg-white font-medium text-xs transition-colors disabled:opacity-50 shrink-0 flex items-center gap-1.5 cursor-pointer shadow-sm"
                           >
-                            <IconPlus className="w-3.5 h-3.5" />
-                            <span>{creatingChatbotKey ? 'Generating...' : `+ Generate Key`}</span>
+                            {creatingChatbotKey ? (
+                              <span>Generating...</span>
+                            ) : (
+                              <>
+                                <IconPlus className="w-3.5 h-3.5" />
+                                <span>+ New Key</span>
+                              </>
+                            )}
                           </button>
                         </form>
-                      </div>
 
-                      {/* Active API Keys List Card */}
-                      <div className="p-5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
-                            Active Chatbot Keys for {company.name} ({1 + chatbotKeys.length})
-                          </span>
-                          <span className="text-[10px] font-mono text-zinc-500">Live Auth</span>
-                        </div>
-
-                        <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
+                        <div className="space-y-2 max-h-[200px] overflow-y-auto pr-1">
                           {/* Primary Company Default Key */}
                           {company.api_key && (
                             <div
-                              className={`p-3 rounded-lg border text-xs transition-all ${
+                              className={`p-2.5 rounded-lg border text-xs transition-all ${
                                 selectedEmbedKey === company.api_key
                                   ? 'bg-zinc-900 border-zinc-600'
                                   : 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-700'
                               }`}
                             >
-                              <div className="flex items-center justify-between mb-1.5">
+                              <div className="flex items-center justify-between mb-1">
                                 <div className="flex items-center gap-2">
-                                  <span className="font-medium text-zinc-200">{company.name} Default Primary Key</span>
+                                  <span className="font-medium text-zinc-200">{company.name} Primary Key</span>
                                   <span className="text-[9px] font-mono uppercase px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/60">
                                     Default
-                                  </span>
-                                  <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-indigo-950/40 text-indigo-400 border border-indigo-800/60">
-                                    {company.name}
                                   </span>
                                 </div>
                                 <button
@@ -3474,7 +6870,7 @@ export default function DashboardPage() {
                                   disabled={regeneratingKey}
                                   className="text-[10px] font-mono text-zinc-500 hover:text-zinc-300 underline cursor-pointer"
                                 >
-                                  Rotate Key
+                                  Rotate
                                 </button>
                               </div>
                               <div className="flex items-center gap-2 font-mono text-[11px]">
@@ -3510,18 +6906,15 @@ export default function DashboardPage() {
                           {chatbotKeys.map((k) => (
                             <div
                               key={k.id}
-                              className={`p-3 rounded-lg border text-xs transition-all ${
+                              className={`p-2.5 rounded-lg border text-xs transition-all ${
                                 selectedEmbedKey === k.api_key
                                   ? 'bg-zinc-900 border-zinc-600'
                                   : 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-700'
                               }`}
                             >
-                              <div className="flex items-center justify-between mb-1.5">
+                              <div className="flex items-center justify-between mb-1">
                                 <div className="flex items-center gap-2 truncate">
                                   <span className="font-medium text-zinc-200 truncate">{k.name}</span>
-                                  <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-indigo-950/40 text-indigo-400 border border-indigo-800/60 shrink-0">
-                                    {company.name}
-                                  </span>
                                   <span className="text-[9px] font-mono text-zinc-500 shrink-0">
                                     {new Date(k.created_at).toLocaleDateString()}
                                   </span>
@@ -3563,67 +6956,6 @@ export default function DashboardPage() {
                         </div>
                       </div>
 
-                      {/* Plug-and-Play Script Tag Embed */}
-                      <div className="p-5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
-                            1-Line HTML Embed Code for {company.name}
-                          </span>
-                          {hasUserAiKey ? (
-                            <span className="text-[10px] font-mono text-indigo-400">Plug &amp; Play</span>
-                          ) : (
-                            <span className="text-[10px] font-mono text-amber-400 font-semibold">🔒 Key Required</span>
-                          )}
-                        </div>
-                        <p className="text-xs text-zinc-400 leading-relaxed">
-                          Paste this single tag right before the closing &lt;/body&gt; tag of your website. A floating AI chat bubble branded for <span className="text-zinc-200 font-medium">{company.name}</span> will appear.
-                        </p>
-
-                        {!hasUserAiKey ? (
-                          <div className="p-4 rounded-lg bg-zinc-950 border border-amber-900/60 space-y-3">
-                            <div className="flex items-center gap-2 text-amber-300 text-xs font-semibold">
-                              <span className="text-amber-400">⚠️</span>
-                              <span>AI Model Required Before Script Implementation</span>
-                            </div>
-                            <p className="text-zinc-400 text-xs leading-relaxed">
-                              Please configure an active AI Model in the &ldquo;AI Models&rdquo; tab before you can implement or embed this chatbot script. The script requires an active model to query Pinecone and generate AI responses.
-                            </p>
-                            <button
-                              onClick={() => setCurrentSection('models')}
-                              className="w-full py-2 rounded-md bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs transition-colors cursor-pointer flex items-center justify-center gap-2"
-                            >
-                              <IconKey className="w-3.5 h-3.5" />
-                              <span>Add AI Model in Models Tab to Unlock</span>
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="relative bg-zinc-950 p-3 rounded-lg border border-zinc-800 font-mono text-xs">
-                            <pre className="text-zinc-300 text-[11px] whitespace-pre-wrap break-all selection:bg-zinc-800">
-{`<!-- ${company.name} AI Chatbot Integration -->
-<script
-  src="${API_BASE}/embed/chatbot.js"
-  data-api-key="${selectedEmbedKey || company.api_key || 'YOUR_API_KEY'}"
-  data-company="${company.name}"
-></script>`}
-                            </pre>
-                            <button
-                              onClick={() => {
-                                const activeKey = selectedEmbedKey || company.api_key || 'YOUR_API_KEY';
-                                const code = `<!-- ${company.name} AI Chatbot Integration -->\n<script src="${API_BASE}/embed/chatbot.js" data-api-key="${activeKey}" data-company="${company.name}"></script>`;
-                                navigator.clipboard.writeText(code);
-                                setCopiedEmbedScript(true);
-                                setTimeout(() => setCopiedEmbedScript(false), 2000);
-                              }}
-                              className="mt-3 w-full py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                            >
-                              {copiedEmbedScript ? <IconCheck className="text-emerald-400" /> : <IconCopy />}
-                              <span>{copiedEmbedScript ? 'Copied Embed Tag' : 'Copy Embed Code'}</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-
                     </div>
 
                     {/* Right Column: Live Interactive Chatbot Tester */}
@@ -3639,13 +6971,32 @@ export default function DashboardPage() {
                             </h3>
                           </div>
                           <p className="text-[11px] text-zinc-500 mt-0.5 truncate font-mono">
-                            Isolated Pinecone RAG • {company.name}
+                            {selectedTesterPolicyId === 'all'
+                              ? `All Knowledge Base • ${policies.length} Policies`
+                              : `Scoped: ${policies.find((p) => p.id === selectedTesterPolicyId)?.title || 'Policy'}`}
                           </p>
                         </div>
+
+                        {/* Tester Scope Switcher */}
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-950/40 text-emerald-400 border border-emerald-800/60">
-                            {policies.length} Policies
-                          </span>
+                          <select
+                            value={selectedTesterPolicyId}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setSelectedTesterPolicyId(val);
+                              setSelectedChatbotPolicyId(val);
+                              handleSwitchTesterPolicy(val);
+                            }}
+                            className="h-7 px-2 rounded-md bg-zinc-950 border border-zinc-800 text-[11px] font-mono text-zinc-300 focus:border-zinc-600 focus:outline-none cursor-pointer"
+                            title="Filter tester queries to a specific policy"
+                          >
+                            <option value="all">Scope: All Policies ({policies.length})</option>
+                            {policies.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                Scope: {p.title}
+                              </option>
+                            ))}
+                          </select>
                         </div>
                       </div>
 
@@ -3704,8 +7055,69 @@ export default function DashboardPage() {
                         )}
                       </div>
 
+                      {/* Quick Sample Questions Scoped to Selection */}
+                      <div className="pt-2 pb-1 flex items-center gap-1.5 overflow-x-auto text-[11px] font-mono">
+                        <span className="text-zinc-500 shrink-0 text-[10px]">Test questions:</span>
+                        {selectedTesterPolicyId !== 'all' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const target = policies.find((p) => p.id === selectedTesterPolicyId);
+                                setChatInput(`What are the key terms in ${target?.title || 'this policy'}?`);
+                              }}
+                              className="px-2 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-zinc-100 hover:border-zinc-600 transition-colors shrink-0 cursor-pointer"
+                            >
+                              Key terms
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setChatInput('What conditions or rules apply according to this document?');
+                              }}
+                              className="px-2 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-zinc-100 hover:border-zinc-600 transition-colors shrink-0 cursor-pointer"
+                            >
+                              Conditions &amp; rules
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setChatInput('Can you summarize this policy for a customer?');
+                              }}
+                              className="px-2 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-zinc-100 hover:border-zinc-600 transition-colors shrink-0 cursor-pointer"
+                            >
+                              Customer summary
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setChatInput(`What are ${company.name}'s main policies?`)}
+                              className="px-2 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-zinc-100 hover:border-zinc-600 transition-colors shrink-0 cursor-pointer"
+                            >
+                              Main policies
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setChatInput('What is your return and refund policy?')}
+                              className="px-2 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-zinc-100 hover:border-zinc-600 transition-colors shrink-0 cursor-pointer"
+                            >
+                              Refund policy
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setChatInput('What are your shipping delivery times?')}
+                              className="px-2 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-zinc-100 hover:border-zinc-600 transition-colors shrink-0 cursor-pointer"
+                            >
+                              Shipping times
+                            </button>
+                          </>
+                        )}
+                      </div>
+
                       {/* Chat Input Form */}
-                      <form onSubmit={handleSendChatMessage} className="pt-3 border-t border-zinc-800 flex items-center gap-2">
+                      <form onSubmit={handleSendChatMessage} className="pt-2 border-t border-zinc-800 flex items-center gap-2">
                         <input
                           type="text"
                           placeholder={hasUserAiKey ? `Ask about ${company.name}'s policies, rules, security, hours...` : "Configure AI Model in 'AI Models' tab to test chatbot..."}
@@ -3861,9 +7273,12 @@ export default function DashboardPage() {
                       setCampaignForm({
                         name: '',
                         description: '',
+                        company_id: company?.id || '',
+                        team_id: '',
+                        connected_email_id: connectedEmails[0]?.id || '',
                         unipile_api_key: '',
-                        unipile_account_id: '',
-                        unipile_dsn: '',
+                        unipile_account_id: connectedEmails[0]?.unipile_account_id || '',
+                        unipile_dsn: connectedEmails[0]?.unipile_dsn || '',
                         ai_model_id: aiModels[0]?.id || '',
                         ai_prompt: `You are an executive customer assistant. Analyze the incoming email, answer questions professionally based on company knowledge, and provide clear next steps. Keep tone courteous, concise, and helpful.`,
                         status: 'active',
@@ -3937,9 +7352,12 @@ export default function DashboardPage() {
                       setCampaignForm({
                         name: 'Customer Inquiries & Support',
                         description: 'Auto-responds to incoming customer questions with company policies',
+                        company_id: company?.id || '',
+                        team_id: '',
+                        connected_email_id: connectedEmails[0]?.id || '',
                         unipile_api_key: '',
-                        unipile_account_id: '',
-                        unipile_dsn: '',
+                        unipile_account_id: connectedEmails[0]?.unipile_account_id || '',
+                        unipile_dsn: connectedEmails[0]?.unipile_dsn || '',
                         ai_model_id: aiModels[0]?.id || '',
                         ai_prompt: `You are an automated support assistant for our company. Analyze customer emails, answer questions using verified company policies, and provide helpful, concise instructions.`,
                         status: 'active',
@@ -3974,8 +7392,13 @@ export default function DashboardPage() {
                               {camp.status === 'active' ? '● Active' : '○ Paused'}
                             </span>
                             <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-zinc-950 border border-zinc-800 text-indigo-300">
-                              🤖 {camp.ai_model_name || 'Gemini 3.1 Flash Lite'}
+                              🤖 {aiModels.find((m) => m.id === camp.ai_model_id)?.name || camp.ai_model_name || aiModels[0]?.name || 'Active AI Model'}
                             </span>
+                            {camp.connected_email_address && (
+                              <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-950/40 border border-emerald-800/60 text-emerald-300">
+                                ✉️ {camp.connected_email_address}
+                              </span>
+                            )}
                           </div>
                           {camp.description && (
                             <p className="text-xs text-zinc-400 leading-relaxed">{camp.description}</p>
@@ -4013,6 +7436,9 @@ export default function DashboardPage() {
                               setCampaignForm({
                                 name: camp.name,
                                 description: camp.description || '',
+                                company_id: camp.company_id || company?.id || '',
+                                team_id: camp.team_id || '',
+                                connected_email_id: camp.connected_email_id || '',
                                 unipile_api_key: '',
                                 unipile_account_id: camp.unipile_account_id || '',
                                 unipile_dsn: camp.unipile_dsn || '',
@@ -4176,59 +7602,102 @@ export default function DashboardPage() {
                             + Manage AI Models →
                           </button>
                         </div>
-                        <select
-                          value={campaignForm.ai_model_id}
-                          onChange={(e) => setCampaignForm({ ...campaignForm, ai_model_id: e.target.value })}
-                          className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
-                        >
-                          <option value="">Default Gemini 3.1 Flash Lite</option>
-                          {aiModels.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.name} ({m.provider.toUpperCase()})
-                            </option>
-                          ))}
-                        </select>
+                        {aiModels.length === 0 ? (
+                          <div className="p-3 rounded-lg bg-zinc-950 border border-amber-900/60 text-xs text-amber-300 flex items-center justify-between gap-2">
+                            <span>⚠️ No AI Models added yet. Please configure a model first.</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowCampaignModal(false);
+                                setCurrentSection('models');
+                              }}
+                              className="text-amber-200 underline font-medium hover:text-white shrink-0 cursor-pointer"
+                            >
+                              Add Model →
+                            </button>
+                          </div>
+                        ) : (
+                          <select
+                            value={campaignForm.ai_model_id || aiModels[0]?.id || ''}
+                            onChange={(e) => setCampaignForm({ ...campaignForm, ai_model_id: e.target.value })}
+                            className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 font-mono text-xs focus:border-indigo-500 focus:outline-none cursor-pointer"
+                          >
+                            {aiModels.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.name} ({m.provider.toUpperCase()})
+                              </option>
+                            ))}
+                          </select>
+                        )}
                         <p className="text-[11px] text-zinc-500 font-mono">
                           This AI model will parse incoming emails and generate personalized contextual replies.
                         </p>
                       </div>
 
-                      {/* Unipile Credentials Box */}
-                      <div className="p-3.5 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-3">
+                      {/* Connected Email Selection */}
+                      <div className="p-3.5 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-2">
                         <div className="flex items-center justify-between">
-                          <span className="font-mono uppercase text-[10px] text-zinc-300 font-medium">
-                            Unipile Sending Credentials
-                          </span>
-                          <span className="text-[10px] font-mono text-emerald-400">Encrypted with KEYS_HASH</span>
+                          <label className="font-mono uppercase text-[10px] text-zinc-400">
+                            Select Connected Email {company ? `(${company.name})` : ''} *
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowCampaignModal(false);
+                              setCurrentSection('connected-emails');
+                            }}
+                            className="text-[10px] font-semibold text-indigo-400 hover:underline cursor-pointer"
+                          >
+                            + Manage Connected Emails →
+                          </button>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div>
-                            <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
-                              Unipile Account ID
-                            </label>
-                            <input
-                              type="text"
-                              placeholder="e.g. acc_123456"
-                              value={campaignForm.unipile_account_id}
-                              onChange={(e) => setCampaignForm({ ...campaignForm, unipile_account_id: e.target.value })}
-                              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
-                            />
+                        {connectedEmails.length === 0 ? (
+                          <div className="p-3 rounded-lg bg-zinc-950 border border-amber-900/60 text-xs text-amber-300 flex items-center justify-between gap-2">
+                            <span>⚠️ No connected emails found for {company?.name || 'this company'}.</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowCampaignModal(false);
+                                setCurrentSection('connected-emails');
+                              }}
+                              className="text-amber-200 underline font-medium hover:text-white shrink-0 cursor-pointer"
+                            >
+                              Connect Email →
+                            </button>
                           </div>
-
-                          <div>
-                            <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
-                              Unipile API Key
-                            </label>
-                            <input
-                              type="password"
-                              placeholder={editingCampaign?.unipile_key_hint ? `Stored: ${editingCampaign.unipile_key_hint}` : 'Paste Unipile API Key'}
-                              value={campaignForm.unipile_api_key}
-                              onChange={(e) => setCampaignForm({ ...campaignForm, unipile_api_key: e.target.value })}
-                              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
-                            />
-                          </div>
-                        </div>
+                        ) : (
+                          <>
+                            <select
+                              required
+                              value={campaignForm.connected_email_id || connectedEmails[0]?.id || ''}
+                              onChange={(e) => {
+                                const chosenId = e.target.value;
+                                const chosenEmail = connectedEmails.find((ce) => ce.id === chosenId);
+                                if (chosenEmail) {
+                                  setCampaignForm({
+                                    ...campaignForm,
+                                    company_id: chosenEmail.company_id,
+                                    connected_email_id: chosenEmail.id,
+                                    unipile_account_id: chosenEmail.unipile_account_id,
+                                    unipile_dsn: chosenEmail.unipile_dsn || '',
+                                    unipile_api_key: '',
+                                  });
+                                }
+                              }}
+                              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 font-mono text-xs focus:border-indigo-500 focus:outline-none cursor-pointer"
+                            >
+                              {connectedEmails.map((ce) => (
+                                <option key={ce.id} value={ce.id}>
+                                  {ce.label ? `${ce.label} (${ce.email_address})` : ce.email_address}
+                                </option>
+                              ))}
+                            </select>
+                            <p className="text-[11px] text-zinc-500 font-mono">
+                              Emails and replies for this campaign will be routed through this connected email account.
+                            </p>
+                          </>
+                        )}
                       </div>
 
                       {/* AI Prompt Box */}
@@ -4291,6 +7760,24 @@ export default function DashboardPage() {
                           onChange={(e) => setCampaignForm({ ...campaignForm, ai_prompt: e.target.value })}
                           className="w-full p-3 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono text-xs leading-relaxed"
                         />
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Route to Team Inbox (Optional)
+                        </label>
+                        <select
+                          value={campaignForm.team_id}
+                          onChange={(e) => setCampaignForm({ ...campaignForm, team_id: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                        >
+                          <option value="">All Company Members (Unassigned)</option>
+                          {companyTeams.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </select>
                       </div>
 
                       <div>
