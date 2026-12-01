@@ -85,10 +85,24 @@ export interface TeamItem {
   company_id: string;
   name: string;
   description?: string | null;
+  reply_goal_minutes?: number | null;
   created_by?: string | null;
   members: TeamMemberAssignment[];
   created_at: string;
   updated_at: string;
+}
+
+export interface EmailNoteItem {
+  id: string;
+  company_id: string;
+  mail_id: string;
+  author_id: string;
+  author_name?: string | null;
+  author_email?: string | null;
+  author_role: string;
+  note_type: 'note' | 'comment';
+  content: string;
+  created_at: string;
 }
 
 export interface CompanyMailItem {
@@ -98,6 +112,8 @@ export interface CompanyMailItem {
   campaign_name?: string | null;
   team_id?: string | null;
   team_name?: string | null;
+  team_reply_goal_minutes?: number | null;
+  notes_count?: number;
   message_id?: string | null;
   account_id?: string | null;
   from_email: string;
@@ -821,18 +837,42 @@ export async function fetchCompanyEmails(
 export async function fetchCompanyEmailById(
   companyId: string,
   mailId: string,
-  token: string
+  token: string,
+  forceRefresh = false
 ): Promise<{
   success: boolean;
   email?: CompanyMailItem;
-  source?: 'unipile_live' | 'database';
+  notes?: EmailNoteItem[];
+  source?: 'unipile_live' | 'redis_cache' | 'database';
   unipileLive?: any;
   unipileNote?: string;
   error?: string;
 }> {
   try {
-    const res = await fetch(`${API_BASE}/api/companies/${companyId}/emails/${mailId}`, {
+    const q = forceRefresh ? '?refresh=true' : '';
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/emails/${mailId}${q}`, {
       headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function addCompanyEmailNote(
+  companyId: string,
+  mailId: string,
+  data: { content: string; note_type?: 'note' | 'comment' },
+  token: string
+): Promise<{ success: boolean; note?: EmailNoteItem; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/emails/${mailId}/notes`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
     });
     return await res.json();
   } catch (err: any) {
@@ -857,12 +897,33 @@ export async function syncCompanyEmailsFromUnipile(
 
 export async function createCompanyTeam(
   companyId: string,
-  data: { name: string; description?: string },
+  data: { name: string; description?: string; reply_goal_minutes?: number | null },
   token: string
 ): Promise<{ success: boolean; team?: TeamItem; message?: string; error?: string }> {
   try {
     const res = await fetch(`${API_BASE}/api/companies/${companyId}/teams`, {
       method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function updateCompanyTeam(
+  companyId: string,
+  teamId: string,
+  data: { name?: string; description?: string; reply_goal_minutes?: number | null },
+  token: string
+): Promise<{ success: boolean; team?: TeamItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/teams/${teamId}`, {
+      method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,

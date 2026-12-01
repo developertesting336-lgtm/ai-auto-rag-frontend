@@ -84,7 +84,9 @@ import {
   fetchCompanyEmails,
   fetchCompanyEmailById,
   syncCompanyEmailsFromUnipile,
+  addCompanyEmailNote,
   createCompanyTeam,
+  updateCompanyTeam,
   deleteCompanyTeam,
   assignTeamMembers,
   removeTeamMember,
@@ -100,6 +102,7 @@ import {
   CompanyMemberItem,
   TeamItem,
   CompanyMailItem,
+  EmailNoteItem,
   ConnectedEmailItem,
   UnipileAccountItem,
   AiModelItem,
@@ -809,7 +812,8 @@ export default function DashboardPage() {
   };
   const [loadingTeams, setLoadingTeams] = useState(false);
   const [showCreateTeamModal, setShowCreateTeamModal] = useState(false);
-  const [teamForm, setTeamForm] = useState({ name: '', description: '' });
+  const [editingTeam, setEditingTeam] = useState<TeamItem | null>(null);
+  const [teamForm, setTeamForm] = useState({ name: '', description: '', reply_goal_minutes: '' });
   const [savingTeam, setSavingTeam] = useState(false);
   const [teamToDelete, setTeamToDelete] = useState<TeamItem | null>(null);
   const [deletingTeam, setDeletingTeam] = useState(false);
@@ -826,8 +830,13 @@ export default function DashboardPage() {
   const [loadingCompanyMails, setLoadingCompanyMails] = useState(false);
   const [selectedCompanyMail, setSelectedCompanyMail] = useState<CompanyMailItem | null>(null);
   const [loadingCompanyMailDetail, setLoadingCompanyMailDetail] = useState(false);
-  const [companyMailSource, setCompanyMailSource] = useState<'unipile_live' | 'database' | null>(null);
+  const [companyMailSource, setCompanyMailSource] = useState<'unipile_live' | 'redis_cache' | 'database' | null>(null);
   const [selectedInboxTeamId, setSelectedInboxTeamId] = useState<string>('all');
+  const [inboxStatusFilter, setInboxStatusFilter] = useState<'all' | 'needs_reply' | 'at_risk' | 'breached' | 'done'>('all');
+  const [selectedMailNotes, setSelectedMailNotes] = useState<EmailNoteItem[]>([]);
+  const [noteComposerMode, setNoteComposerMode] = useState<'note' | 'comment' | null>(null);
+  const [noteInput, setNoteInput] = useState('');
+  const [savingMailNote, setSavingMailNote] = useState(false);
   const [syncingUnipileEmails, setSyncingUnipileEmails] = useState(false);
   const [mailSearchQuery, setMailSearchQuery] = useState('');
 
@@ -1477,23 +1486,78 @@ export default function DashboardPage() {
     }
   };
 
+  const formatReplyGoal = (minutes?: number | null) => {
+    if (!minutes || minutes <= 0) return null;
+    if (minutes < 60) return `${minutes}m`;
+    if (minutes % 1440 === 0) return `${minutes / 1440}d`;
+    const hrs = Math.floor(minutes / 60);
+    const rem = minutes % 60;
+    return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+  };
+
+  const getMailSlaStatus = (mail: CompanyMailItem) => {
+    const goalMinutes = mail.team_reply_goal_minutes;
+    if (!goalMinutes || goalMinutes <= 0 || mail.reply_status === 'replied') return null;
+    const elapsedMinutes = Math.floor((Date.now() - new Date(mail.created_at).getTime()) / 60000);
+    const remaining = goalMinutes - elapsedMinutes;
+    if (remaining < 0) {
+      return { label: `Overdue ${formatReplyGoal(Math.abs(remaining)) || '1m'}`, overdue: true };
+    }
+    return { label: `Due in ${formatReplyGoal(Math.max(1, remaining))}`, overdue: false };
+  };
+
   const handleCreateTeam = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token || !company || !teamForm.name.trim()) return;
+
+    const rawGoal = teamForm.reply_goal_minutes.trim();
+    const parsedGoal = rawGoal === '' ? null : Number(rawGoal);
+    if (parsedGoal !== null && (!Number.isInteger(parsedGoal) || parsedGoal < 1 || parsedGoal > 43200)) {
+      toast.error('Reply goal must be a whole number between 1 and 43200 minutes.');
+      return;
+    }
+
     setSavingTeam(true);
     try {
-      const res = await createCompanyTeam(
-        company.id,
-        { name: teamForm.name.trim(), description: teamForm.description.trim() },
-        token
-      );
-      if (res.success && res.team) {
-        toast.success(res.message || 'Team created.');
-        setCompanyTeams((prev) => [res.team!, ...prev]);
-        setTeamForm({ name: '', description: '' });
-        setShowCreateTeamModal(false);
+      if (editingTeam) {
+        const res = await updateCompanyTeam(
+          company.id,
+          editingTeam.id,
+          {
+            name: teamForm.name.trim(),
+            description: teamForm.description.trim(),
+            reply_goal_minutes: parsedGoal,
+          },
+          token
+        );
+        if (res.success && res.team) {
+          toast.success(res.message || 'Team updated.');
+          setCompanyTeams((prev) => prev.map((t) => (t.id === editingTeam.id ? res.team! : t)));
+          setEditingTeam(null);
+          setTeamForm({ name: '', description: '', reply_goal_minutes: '' });
+          setShowCreateTeamModal(false);
+          await loadMembersAndTeams(company.id, token);
+        } else {
+          toast.error(res.error || 'Failed to update team.');
+        }
       } else {
-        toast.error(res.error || 'Failed to create team.');
+        const res = await createCompanyTeam(
+          company.id,
+          {
+            name: teamForm.name.trim(),
+            description: teamForm.description.trim(),
+            reply_goal_minutes: parsedGoal,
+          },
+          token
+        );
+        if (res.success && res.team) {
+          toast.success(res.message || 'Team created.');
+          setCompanyTeams((prev) => [res.team!, ...prev]);
+          setTeamForm({ name: '', description: '', reply_goal_minutes: '' });
+          setShowCreateTeamModal(false);
+        } else {
+          toast.error(res.error || 'Failed to create team.');
+        }
       }
     } finally {
       setSavingTeam(false);
@@ -1547,20 +1611,56 @@ export default function DashboardPage() {
     }
   };
 
-  const handleOpenCompanyMail = async (mail: CompanyMailItem) => {
+  const handleOpenCompanyMail = async (mail: CompanyMailItem, forceRefresh = false) => {
     setSelectedCompanyMail(mail);
     setCompanyMailSource(null);
+    setSelectedMailNotes([]);
+    setNoteComposerMode(null);
+    setNoteInput('');
     if (!token || !company) return;
 
     setLoadingCompanyMailDetail(true);
     try {
-      const res = await fetchCompanyEmailById(company.id, mail.id, token);
+      const res = await fetchCompanyEmailById(company.id, mail.id, token, forceRefresh);
       if (res.success && res.email) {
         setSelectedCompanyMail(res.email);
         setCompanyMailSource(res.source || 'database');
+        setSelectedMailNotes(res.notes || []);
       }
     } finally {
       setLoadingCompanyMailDetail(false);
+    }
+  };
+
+  const handleAddMailNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !company || !selectedCompanyMail || !noteInput.trim()) return;
+    setSavingMailNote(true);
+    try {
+      const mode = noteComposerMode || 'note';
+      const res = await addCompanyEmailNote(
+        company.id,
+        selectedCompanyMail.id,
+        { content: noteInput.trim(), note_type: mode },
+        token
+      );
+      if (res.success && res.note) {
+        setSelectedMailNotes((prev) => [...prev, res.note!]);
+        setCompanyMails((prev) =>
+          prev.map((m) =>
+            m.id === selectedCompanyMail.id
+              ? { ...m, notes_count: (m.notes_count || 0) + 1 }
+              : m
+          )
+        );
+        setNoteInput('');
+        setNoteComposerMode(null);
+        toast.success(mode === 'comment' ? 'Comment added.' : 'Note attached.');
+      } else {
+        toast.error(res.error || 'Failed to save note.');
+      }
+    } finally {
+      setSavingMailNote(false);
     }
   };
 
@@ -2800,6 +2900,16 @@ export default function DashboardPage() {
     }
   };
 
+  // Keep employees out of owner/admin-only sections
+  useEffect(() => {
+    if (currentCompanyRole === 'employee') {
+      const restricted: NavSection[] = ['company', 'connected-emails', 'chatbot', 'email', 'models', 'health', 'billing'];
+      if (restricted.includes(currentSection)) {
+        setCurrentSection('overview');
+      }
+    }
+  }, [currentCompanyRole, currentSection]);
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-zinc-950 text-zinc-400">
@@ -2876,24 +2986,26 @@ export default function DashboardPage() {
               <span className="truncate">Overview</span>
             </button>
 
-            <button
-              onClick={() => {
-                setCurrentSection('company');
-                setSidebarOpen(false);
-              }}
-              className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors ${currentSection === 'company'
-                  ? 'bg-zinc-800 text-white shadow-xs'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                }`}
-            >
-              <div className="flex items-center gap-2.5 truncate">
-                <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                  <IconBuilding className={currentSection === 'company' ? 'text-zinc-100' : 'text-zinc-400'} />
+            {currentCompanyRole !== 'employee' && (
+              <button
+                onClick={() => {
+                  setCurrentSection('company');
+                  setSidebarOpen(false);
+                }}
+                className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors ${currentSection === 'company'
+                    ? 'bg-zinc-800 text-white shadow-xs'
+                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                  }`}
+              >
+                <div className="flex items-center gap-2.5 truncate">
+                  <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                    <IconBuilding className={currentSection === 'company' ? 'text-zinc-100' : 'text-zinc-400'} />
+                  </div>
+                  <span className="truncate">Company</span>
                 </div>
-                <span className="truncate">Company</span>
-              </div>
-              {company && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 ml-2" />}
-            </button>
+                {company && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 ml-2" />}
+              </button>
+            )}
 
             <button
               onClick={() => {
@@ -2934,9 +3046,9 @@ export default function DashboardPage() {
                 </div>
                 <span className="truncate">Teams</span>
               </div>
-              {companyTeams.length > 0 && (
+              {(currentCompanyRole === 'employee' ? myAssignedTeams : companyTeams).length > 0 && (
                 <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/50 shrink-0 ml-2">
-                  {companyTeams.length}
+                  {(currentCompanyRole === 'employee' ? myAssignedTeams : companyTeams).length}
                 </span>
               )}
             </button>
@@ -2989,147 +3101,151 @@ export default function DashboardPage() {
               )}
             </button>
 
-            <button
-              onClick={() => {
-                setCurrentSection('chatbot');
-                setSidebarOpen(false);
-              }}
-              className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'chatbot'
-                  ? 'bg-zinc-800 text-white shadow-xs'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                }`}
-            >
-              <div className="flex items-center gap-2.5 truncate">
-                <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                  <IconMessageSquare className={currentSection === 'chatbot' ? 'text-zinc-100' : 'text-zinc-400'} />
-                </div>
-                <span className="truncate">Website Chatbot</span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                {!hasActiveSubscription && <IconLock className="w-3.5 h-3.5 text-amber-400" />}
-                {hasActiveSubscription && company?.api_key && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
-              </div>
-            </button>
+            {currentCompanyRole !== 'employee' && (
+              <>
+                <button
+                  onClick={() => {
+                    setCurrentSection('chatbot');
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'chatbot'
+                      ? 'bg-zinc-800 text-white shadow-xs'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                    }`}
+                >
+                  <div className="flex items-center gap-2.5 truncate">
+                    <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                      <IconMessageSquare className={currentSection === 'chatbot' ? 'text-zinc-100' : 'text-zinc-400'} />
+                    </div>
+                    <span className="truncate">Website Chatbot</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                    {!hasActiveSubscription && <IconLock className="w-3.5 h-3.5 text-amber-400" />}
+                    {hasActiveSubscription && company?.api_key && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                  </div>
+                </button>
 
-            <button
-              onClick={() => {
-                setCurrentSection('email');
-                setSidebarOpen(false);
-              }}
-              className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'email'
-                  ? 'bg-zinc-800 text-white shadow-xs'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                }`}
-            >
-              <div className="flex items-center gap-2.5 truncate">
-                <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                  <IconMail className={currentSection === 'email' ? 'text-zinc-100' : 'text-zinc-400'} />
-                </div>
-                <span className="truncate">Email Campaigns</span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                {!hasActiveSubscription && <IconLock className="w-3.5 h-3.5 text-amber-400" />}
-                {hasActiveSubscription && campaigns.length > 0 && (
-                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700/60">
-                    {campaigns.length}
+                <button
+                  onClick={() => {
+                    setCurrentSection('email');
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'email'
+                      ? 'bg-zinc-800 text-white shadow-xs'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                    }`}
+                >
+                  <div className="flex items-center gap-2.5 truncate">
+                    <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                      <IconMail className={currentSection === 'email' ? 'text-zinc-100' : 'text-zinc-400'} />
+                    </div>
+                    <span className="truncate">Email Campaigns</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                    {!hasActiveSubscription && <IconLock className="w-3.5 h-3.5 text-amber-400" />}
+                    {hasActiveSubscription && campaigns.length > 0 && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700/60">
+                        {campaigns.length}
+                      </span>
+                    )}
+                    {hasActiveSubscription && campaigns.some((c) => c.status === 'active') && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                  </div>
+                </button>
+
+                <div className="pt-3 pb-1 px-2">
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">
+                    Developer
                   </span>
-                )}
-                {hasActiveSubscription && campaigns.some((c) => c.status === 'active') && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
-              </div>
-            </button>
-
-            <div className="pt-3 pb-1 px-2">
-              <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">
-                Developer
-              </span>
-            </div>
-
-            {/* AI Models Management (Multi-Provider with KEYS_HASH Encryption) */}
-            <button
-              onClick={() => {
-                setCurrentSection('models');
-                setSidebarOpen(false);
-              }}
-              className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'models'
-                  ? 'bg-zinc-800 text-white shadow-xs'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                }`}
-            >
-              <div className="flex items-center gap-2.5 truncate">
-                <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                  <IconCpu className={currentSection === 'models' ? 'text-zinc-100' : 'text-zinc-400'} />
                 </div>
-                <span className="truncate">AI Models</span>
-              </div>
-              <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/50 shrink-0 ml-2">
-                {aiModels.length}
-              </span>
-            </button>
 
-            {/* System & AI Models Health */}
-            <button
-              onClick={() => {
-                setCurrentSection('health');
-                setSidebarOpen(false);
-              }}
-              className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'health'
-                  ? 'bg-zinc-800 text-white shadow-xs'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                }`}
-            >
-              <div className="flex items-center gap-2.5 truncate">
-                <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                  <IconActivity className={currentSection === 'health' ? 'text-zinc-100' : 'text-zinc-400'} />
-                </div>
-                <span className="truncate">System Health</span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                {(healthData?.unread_alerts_count || 0) > 0 ? (
-                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/40">
-                    {healthData?.unread_alerts_count}
+                {/* AI Models Management (Multi-Provider with KEYS_HASH Encryption) */}
+                <button
+                  onClick={() => {
+                    setCurrentSection('models');
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'models'
+                      ? 'bg-zinc-800 text-white shadow-xs'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                    }`}
+                >
+                  <div className="flex items-center gap-2.5 truncate">
+                    <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                      <IconCpu className={currentSection === 'models' ? 'text-zinc-100' : 'text-zinc-400'} />
+                    </div>
+                    <span className="truncate">AI Models</span>
+                  </div>
+                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/50 shrink-0 ml-2">
+                    {aiModels.length}
                   </span>
-                ) : (
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                )}
-              </div>
-            </button>
+                </button>
 
-            <button
-              onClick={() => {
-                setCurrentSection('billing');
-                setSidebarOpen(false);
-              }}
-              className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'billing'
-                  ? 'bg-zinc-800 text-white shadow-xs'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                }`}
-            >
-              <div className="flex items-center gap-2.5 truncate">
-                <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                  <IconCreditCard className={currentSection === 'billing' ? 'text-zinc-100' : 'text-zinc-400'} />
-                </div>
-                <span className="truncate">Billing & Plans</span>
-              </div>
-              <span
-                className={`text-[10px] font-mono px-1.5 py-0.2 rounded shrink-0 ml-2 ${
-                  !isBillingLoaded
-                    ? 'bg-zinc-800 text-zinc-400 border border-zinc-700/60'
-                    : isPaid
-                    ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-800/60'
-                    : isTrialActive
-                    ? 'bg-indigo-950/60 text-indigo-300 border border-indigo-800/60'
-                    : 'bg-rose-950/60 text-rose-400 border border-rose-800/60'
-                }`}
-              >
-                {!isBillingLoaded
-                  ? 'TRIAL'
-                  : isPaid
-                  ? (billingStatus?.subscription?.plan_id?.toUpperCase() || 'PAID')
-                  : isTrialActive
-                  ? (trialCountdown.days > 0 ? `TRIAL (${trialCountdown.days}D)` : `TRIAL (${trialCountdown.hours}H)`)
-                  : 'EXPIRED'}
-              </span>
-            </button>
+                {/* System & AI Models Health */}
+                <button
+                  onClick={() => {
+                    setCurrentSection('health');
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'health'
+                      ? 'bg-zinc-800 text-white shadow-xs'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                    }`}
+                >
+                  <div className="flex items-center gap-2.5 truncate">
+                    <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                      <IconActivity className={currentSection === 'health' ? 'text-zinc-100' : 'text-zinc-400'} />
+                    </div>
+                    <span className="truncate">System Health</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                    {(healthData?.unread_alerts_count || 0) > 0 ? (
+                      <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/40">
+                        {healthData?.unread_alerts_count}
+                      </span>
+                    ) : (
+                      <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                    )}
+                  </div>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setCurrentSection('billing');
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'billing'
+                      ? 'bg-zinc-800 text-white shadow-xs'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                    }`}
+                >
+                  <div className="flex items-center gap-2.5 truncate">
+                    <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                      <IconCreditCard className={currentSection === 'billing' ? 'text-zinc-100' : 'text-zinc-400'} />
+                    </div>
+                    <span className="truncate">Billing & Plans</span>
+                  </div>
+                  <span
+                    className={`text-[10px] font-mono px-1.5 py-0.2 rounded shrink-0 ml-2 ${
+                      !isBillingLoaded
+                        ? 'bg-zinc-800 text-zinc-400 border border-zinc-700/60'
+                        : isPaid
+                        ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-800/60'
+                        : isTrialActive
+                        ? 'bg-indigo-950/60 text-indigo-300 border border-indigo-800/60'
+                        : 'bg-rose-950/60 text-rose-400 border border-rose-800/60'
+                    }`}
+                  >
+                    {!isBillingLoaded
+                      ? 'TRIAL'
+                      : isPaid
+                      ? (billingStatus?.subscription?.plan_id?.toUpperCase() || 'PAID')
+                      : isTrialActive
+                      ? (trialCountdown.days > 0 ? `TRIAL (${trialCountdown.days}D)` : `TRIAL (${trialCountdown.hours}H)`)
+                      : 'EXPIRED'}
+                  </span>
+                </button>
+              </>
+            )}
 
             <button
               onClick={() => {
@@ -3197,8 +3313,8 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          {/* Middle: 7-Day Free Trial Live Countdown Pill */}
-          {isTrialActive && !isPaid && (
+          {/* Middle: 7-Day Free Trial Live Countdown Pill (hidden for employees) */}
+          {currentCompanyRole !== 'employee' && isTrialActive && !isPaid && (
             <div className="flex items-center gap-2 sm:gap-2.5 px-3 py-1 sm:py-1.5 rounded-full bg-gradient-to-r from-indigo-950/80 via-zinc-900 to-purple-950/80 border border-indigo-500/40 shadow-sm text-xs font-mono">
               <div className="flex items-center gap-1.5 text-indigo-300 font-semibold text-[11px]">
                 <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse shrink-0" />
@@ -3238,8 +3354,8 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* If Trial Expired */}
-          {isTrialExpired && !isPaid && (
+          {/* If Trial Expired (hidden for employees) */}
+          {currentCompanyRole !== 'employee' && isTrialExpired && !isPaid && (
             <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-rose-950/60 border border-rose-800/80 text-rose-300 text-xs font-mono shadow-sm">
               <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
               <span className="text-[11px] font-semibold">Trial Expired</span>
@@ -3301,40 +3417,44 @@ export default function DashboardPage() {
                       ))}
                     </div>
 
-                    <div className="pt-1 border-t border-zinc-800/80">
-                      <button
-                        onClick={handleStartCreateCompany}
-                        className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-emerald-400 hover:bg-emerald-950/30 flex items-center gap-2 transition-colors cursor-pointer"
-                      >
-                        <IconPlus className="w-3.5 h-3.5" />
-                        <span>Create New Company</span>
-                      </button>
-                    </div>
+                    {currentCompanyRole !== 'employee' && user?.accountType !== 'company_user' && (
+                      <div className="pt-1 border-t border-zinc-800/80">
+                        <button
+                          onClick={handleStartCreateCompany}
+                          className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-emerald-400 hover:bg-emerald-950/30 flex items-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <IconPlus className="w-3.5 h-3.5" />
+                          <span>Create New Company</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </>
               )}
             </div>
 
-            {/* System status pill */}
-            <button
-              type="button"
-              onClick={() => setCurrentSection('health')}
-              className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-mono bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 transition-colors cursor-pointer"
-              title="View System & AI Model Health Telemetry"
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  healthData?.overall_status === 'degraded'
-                    ? 'bg-rose-400 animate-pulse'
-                    : 'bg-emerald-400'
-                }`}
-              />
-              <span>
-                {healthData?.overall_status === 'degraded'
-                  ? 'Degraded (Action Needed)'
-                  : 'System Operational'}
-              </span>
-            </button>
+            {/* System status pill (hidden for employees) */}
+            {currentCompanyRole !== 'employee' && (
+              <button
+                type="button"
+                onClick={() => setCurrentSection('health')}
+                className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-mono bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 transition-colors cursor-pointer"
+                title="View System & AI Model Health Telemetry"
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    healthData?.overall_status === 'degraded'
+                      ? 'bg-rose-400 animate-pulse'
+                      : 'bg-emerald-400'
+                  }`}
+                />
+                <span>
+                  {healthData?.overall_status === 'degraded'
+                    ? 'Degraded (Action Needed)'
+                    : 'System Operational'}
+                </span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -3356,26 +3476,28 @@ export default function DashboardPage() {
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2.5">
-                  <button
-                    onClick={() => setCurrentSection('company')}
-                    className="px-3 py-1.5 rounded-md text-xs font-medium bg-zinc-100 text-zinc-950 hover:bg-white transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <IconBuilding className="w-3.5 h-3.5" />
-                    <span>{company ? 'Manage Company' : 'Setup Company'}</span>
-                  </button>
-                  <button
-                    onClick={() => setCurrentSection('billing')}
-                    className="px-3 py-1.5 rounded-md text-xs font-medium border border-amber-700/80 bg-amber-950/40 text-amber-300 hover:bg-amber-900/40 transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <IconCreditCard className="w-3.5 h-3.5 text-amber-400" />
-                    <span>{hasActiveSubscription ? 'Billing & Plan' : 'Pay Subscription'}</span>
-                  </button>
-                </div>
+                {currentCompanyRole !== 'employee' && (
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      onClick={() => setCurrentSection('company')}
+                      className="px-3 py-1.5 rounded-md text-xs font-medium bg-zinc-100 text-zinc-950 hover:bg-white transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <IconBuilding className="w-3.5 h-3.5" />
+                      <span>{company ? 'Manage Company' : 'Setup Company'}</span>
+                    </button>
+                    <button
+                      onClick={() => setCurrentSection('billing')}
+                      className="px-3 py-1.5 rounded-md text-xs font-medium border border-amber-700/80 bg-amber-950/40 text-amber-300 hover:bg-amber-900/40 transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <IconCreditCard className="w-3.5 h-3.5 text-amber-400" />
+                      <span>{hasActiveSubscription ? 'Billing & Plan' : 'Pay Subscription'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {/* Paywall Banner for Inactive Subscription */}
-              {!hasActiveSubscription && (
+              {/* Paywall Banner for Inactive Subscription (hidden for employees) */}
+              {currentCompanyRole !== 'employee' && !hasActiveSubscription && (
                 <div className="p-4 rounded-xl bg-amber-950/40 border border-amber-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start sm:items-center gap-3">
                     <div className="w-8 h-8 rounded-lg bg-amber-900/60 border border-amber-700/60 flex items-center justify-center text-amber-300 shrink-0">
@@ -3402,7 +3524,8 @@ export default function DashboardPage() {
                 </div>
               )}
 
-              {/* Minimalist Metrics Grid (Pinecone/Vector DB and AI Engine replaced with Campaigns & Models) */}
+              {/* Minimalist Metrics Grid (hidden for employees) */}
+              {currentCompanyRole !== 'employee' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {/* Metric 1: Company */}
                 <div
@@ -3480,8 +3603,10 @@ export default function DashboardPage() {
                   </div>
                 </div>
               </div>
+              )}
 
-              {/* Status details split panels */}
+              {/* Status details split panels (hidden for employees) */}
+              {currentCompanyRole !== 'employee' && (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 {/* Panel 1: Connected AI Models Hub */}
                 <div className="p-5 rounded-xl bg-zinc-900/50 border border-zinc-800/80 space-y-3">
@@ -3565,6 +3690,7 @@ export default function DashboardPage() {
                   </div>
                 </div>
               </div>
+              )}
 
               {/* My Teams & Incoming Mails Overview Row (Visible to all team members) */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -4819,7 +4945,8 @@ export default function DashboardPage() {
                     </h1>
                     {company && (
                       <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-900 text-zinc-300 border border-zinc-700">
-                        {companyTeams.length} {companyTeams.length === 1 ? 'Team' : 'Teams'}
+                        {(currentCompanyRole === 'employee' ? myAssignedTeams : companyTeams).length}{' '}
+                        {(currentCompanyRole === 'employee' ? myAssignedTeams : companyTeams).length === 1 ? 'Team' : 'Teams'}
                       </span>
                     )}
                   </div>
@@ -4842,7 +4969,8 @@ export default function DashboardPage() {
                       <button
                         type="button"
                         onClick={() => {
-                          setTeamForm({ name: '', description: '' });
+                          setEditingTeam(null);
+                          setTeamForm({ name: '', description: '', reply_goal_minutes: '' });
                           setShowCreateTeamModal(true);
                         }}
                         className="h-9 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs transition-colors inline-flex items-center gap-1.5 shadow-sm shadow-indigo-600/30 cursor-pointer"
@@ -4871,22 +4999,27 @@ export default function DashboardPage() {
                 <div className="p-12 text-center text-xs font-mono text-zinc-500 animate-pulse">
                   Loading teams...
                 </div>
-              ) : companyTeams.length === 0 ? (
+              ) : (currentCompanyRole === 'employee' ? myAssignedTeams : companyTeams).length === 0 ? (
                 <div className="p-10 rounded-2xl bg-zinc-900/30 border border-dashed border-zinc-800 text-center space-y-4 max-w-xl mx-auto">
                   <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mx-auto text-indigo-400">
                     <IconLayers className="w-6 h-6" />
                   </div>
                   <div>
-                    <h3 className="text-sm font-semibold text-zinc-200">No Teams Created Yet</h3>
+                    <h3 className="text-sm font-semibold text-zinc-200">
+                      {currentCompanyRole === 'employee' ? 'No Assigned Teams Yet' : 'No Teams Created Yet'}
+                    </h3>
                     <p className="text-xs text-zinc-400 mt-1 max-w-sm mx-auto">
-                      Create teams to group your company members and manage assignments cleanly.
+                      {currentCompanyRole === 'employee'
+                        ? 'You have not been assigned to any team yet. Ask your company owner or admin to assign you.'
+                        : 'Create teams to group your company members and manage assignments cleanly.'}
                     </p>
                   </div>
                   {canManageCompany && (
                     <button
                       type="button"
                       onClick={() => {
-                        setTeamForm({ name: '', description: '' });
+                        setEditingTeam(null);
+                        setTeamForm({ name: '', description: '', reply_goal_minutes: '' });
                         setShowCreateTeamModal(true);
                       }}
                       className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5"
@@ -4898,7 +5031,7 @@ export default function DashboardPage() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {companyTeams.map((team) => (
+                  {(currentCompanyRole === 'employee' ? myAssignedTeams : companyTeams).map((team) => (
                     <div
                       key={team.id}
                       className="p-5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 hover:border-zinc-700/80 transition-all space-y-4 flex flex-col justify-between"
@@ -4920,6 +5053,11 @@ export default function DashboardPage() {
                               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400">
                                 {team.members.length} {team.members.length === 1 ? 'member' : 'members'}
                               </span>
+                              {formatReplyGoal(team.reply_goal_minutes) && (
+                                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-950/50 border border-amber-800/70 text-amber-300">
+                                  ⏱ Goal: {formatReplyGoal(team.reply_goal_minutes)}
+                                </span>
+                              )}
                             </div>
                             {team.description && (
                               <p className="text-xs text-zinc-400 mt-1 leading-relaxed">{team.description}</p>
@@ -4928,6 +5066,21 @@ export default function DashboardPage() {
 
                           {canManageCompany && (
                             <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingTeam(team);
+                                  setTeamForm({
+                                    name: team.name,
+                                    description: team.description || '',
+                                    reply_goal_minutes: team.reply_goal_minutes ? String(team.reply_goal_minutes) : '',
+                                  });
+                                  setShowCreateTeamModal(true);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium transition-colors cursor-pointer"
+                              >
+                                Edit
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => handleOpenAssignMembersModal(team)}
@@ -4994,20 +5147,27 @@ export default function DashboardPage() {
                 </div>
               )}
 
-              {/* MODAL: Create Team */}
+              {/* MODAL: Create / Edit Team */}
               {showCreateTeamModal && (
                 <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
                   <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4">
                     <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
                       <div>
-                        <h2 className="text-base font-semibold text-zinc-100">Create New Team</h2>
+                        <h2 className="text-base font-semibold text-zinc-100">
+                          {editingTeam ? 'Edit Team & Reply Goal' : 'Create New Team'}
+                        </h2>
                         <p className="text-xs text-zinc-400 mt-0.5">
-                          Add a team under {company?.name}.
+                          {editingTeam
+                            ? `Update settings and target reply time for ${editingTeam.name}.`
+                            : `Add a team under ${company?.name}.`}
                         </p>
                       </div>
                       <button
                         type="button"
-                        onClick={() => setShowCreateTeamModal(false)}
+                        onClick={() => {
+                          setShowCreateTeamModal(false);
+                          setEditingTeam(null);
+                        }}
                         className="text-zinc-400 hover:text-white p-1 cursor-pointer"
                       >
                         ✕
@@ -5042,10 +5202,51 @@ export default function DashboardPage() {
                         />
                       </div>
 
+                      <div className="space-y-2">
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400">
+                          Goal Time to Reply (Minutes, Optional)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={43200}
+                          placeholder="e.g. 60 for 1 hour (leave blank for no goal)"
+                          value={teamForm.reply_goal_minutes}
+                          onChange={(e) => setTeamForm({ ...teamForm, reply_goal_minutes: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
+                        />
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {[
+                            { label: '15m', val: '15' },
+                            { label: '30m', val: '30' },
+                            { label: '1h', val: '60' },
+                            { label: '4h', val: '240' },
+                            { label: '24h', val: '1440' },
+                            { label: 'No Goal', val: '' },
+                          ].map((preset) => (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() => setTeamForm({ ...teamForm, reply_goal_minutes: preset.val })}
+                              className={`px-2 py-0.5 rounded text-[10px] font-mono border transition-colors cursor-pointer ${
+                                teamForm.reply_goal_minutes === preset.val
+                                  ? 'bg-amber-950/60 text-amber-300 border-amber-700/80'
+                                  : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:border-zinc-700'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
                       <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
                         <button
                           type="button"
-                          onClick={() => setShowCreateTeamModal(false)}
+                          onClick={() => {
+                            setShowCreateTeamModal(false);
+                            setEditingTeam(null);
+                          }}
                           className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 font-medium cursor-pointer"
                         >
                           Cancel
@@ -5058,10 +5259,10 @@ export default function DashboardPage() {
                           {savingTeam ? (
                             <>
                               <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                              <span>Creating...</span>
+                              <span>{editingTeam ? 'Saving...' : 'Creating...'}</span>
                             </>
                           ) : (
-                            <span>Create Team</span>
+                            <span>{editingTeam ? 'Save Team' : 'Create Team'}</span>
                           )}
                         </button>
                       </div>
@@ -5939,7 +6140,7 @@ export default function DashboardPage() {
               </div>
 
               {/* Team Inbox Filter Pills */}
-              {((company?.my_role === 'owner' || company?.my_role === 'admin' ? companyTeams : myAssignedTeams).length > 0) && (
+              {((canManageCompany ? companyTeams : myAssignedTeams).length > 0) && (
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 mr-1">
                     Team Inbox:
@@ -5955,7 +6156,7 @@ export default function DashboardPage() {
                   >
                     All Team Inboxes
                   </button>
-                  {(company?.my_role === 'owner' || company?.my_role === 'admin' ? companyTeams : myAssignedTeams).map((team) => (
+                  {(canManageCompany ? companyTeams : myAssignedTeams).map((team) => (
                     <button
                       key={team.id}
                       type="button"
@@ -5986,39 +6187,154 @@ export default function DashboardPage() {
                     Click &ldquo;Sync from Unipile&rdquo; to pull recent emails or route incoming Unipile webhooks to your team inboxes.
                   </p>
                 </div>
-              ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-[520px]">
-                  {/* Left Pane: Mail List */}
-                  <div className="lg:col-span-5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 flex flex-col overflow-hidden">
-                    <div className="p-3 border-b border-zinc-800/80">
+              ) : (() => {
+                const visibleInboxTeams = canManageCompany ? companyTeams : myAssignedTeams;
+                const teamScopedMails = companyMails.filter(
+                  (m) => selectedInboxTeamId === 'all' || m.team_id === selectedInboxTeamId
+                );
+                const needsReplyCount = teamScopedMails.filter((m) => m.reply_status !== 'replied').length;
+                const doneCount = teamScopedMails.filter((m) => m.reply_status === 'replied').length;
+                const breachedCount = teamScopedMails.filter((m) => getMailSlaStatus(m)?.overdue).length;
+                const atRiskCount = teamScopedMails.filter((m) => {
+                  const s = getMailSlaStatus(m);
+                  return s && !s.overdue;
+                }).length;
+
+                const filteredInboxMails = teamScopedMails.filter((m) => {
+                  if (inboxStatusFilter === 'needs_reply' && m.reply_status === 'replied') return false;
+                  if (inboxStatusFilter === 'done' && m.reply_status !== 'replied') return false;
+                  if (inboxStatusFilter === 'breached' && !getMailSlaStatus(m)?.overdue) return false;
+                  if (inboxStatusFilter === 'at_risk') {
+                    const s = getMailSlaStatus(m);
+                    if (!s || s.overdue) return false;
+                  }
+                  if (!mailSearchQuery.trim()) return true;
+                  const q = mailSearchQuery.toLowerCase();
+                  return (
+                    m.from_email?.toLowerCase().includes(q) ||
+                    m.from_name?.toLowerCase().includes(q) ||
+                    m.subject?.toLowerCase().includes(q) ||
+                    m.snippet?.toLowerCase().includes(q) ||
+                    m.body?.toLowerCase().includes(q)
+                  );
+                });
+
+                const teamDotColors = ['bg-emerald-400', 'bg-indigo-400', 'bg-amber-400', 'bg-sky-400', 'bg-rose-400'];
+
+                return (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-[600px]">
+                  {/* Column 1: Inbox Views & Team Inboxes Rail */}
+                  <div className="lg:col-span-2 rounded-xl bg-zinc-900/50 border border-zinc-800/80 p-3 flex flex-col gap-4">
+                    <div className="space-y-1">
+                      <div className="px-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                        Inbox Views
+                      </div>
+                      {[
+                        { id: 'all', label: 'All Mails', count: teamScopedMails.length },
+                        { id: 'needs_reply', label: 'Needs reply', count: needsReplyCount },
+                        { id: 'at_risk', label: 'At-risk threads', count: atRiskCount },
+                        { id: 'breached', label: 'Breached', count: breachedCount },
+                        { id: 'done', label: 'Done', count: doneCount },
+                      ].map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => setInboxStatusFilter(v.id as any)}
+                          className={`w-full px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                            inboxStatusFilter === v.id
+                              ? 'bg-zinc-800 text-zinc-100 font-medium'
+                              : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
+                          }`}
+                        >
+                          <span className="truncate">{v.label}</span>
+                          <span className="text-[10px] font-mono text-zinc-500">{v.count}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {visibleInboxTeams.length > 0 && (
+                      <div className="space-y-1 pt-2 border-t border-zinc-800/80">
+                        <div className="px-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                          Team Inboxes
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedInboxTeamId('all')}
+                          className={`w-full px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-2 transition-colors cursor-pointer ${
+                            selectedInboxTeamId === 'all'
+                              ? 'bg-indigo-950/50 text-indigo-300 border border-indigo-800/60 font-medium'
+                              : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
+                          }`}
+                        >
+                          <span className="w-2 h-2 rounded-full bg-zinc-400 shrink-0" />
+                          <span className="truncate">All Teams</span>
+                        </button>
+                        {visibleInboxTeams.map((team, idx) => (
+                          <button
+                            key={team.id}
+                            type="button"
+                            onClick={() => setSelectedInboxTeamId(team.id)}
+                            className={`w-full px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                              selectedInboxTeamId === team.id
+                                ? 'bg-indigo-950/50 text-indigo-300 border border-indigo-800/60 font-medium'
+                                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className={`w-2 h-2 rounded-full shrink-0 ${teamDotColors[idx % teamDotColors.length]}`} />
+                              <span className="truncate">{team.name}</span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Column 2: Conversation List */}
+                  <div className="lg:col-span-4 rounded-xl bg-zinc-900/60 border border-zinc-800/80 flex flex-col overflow-hidden">
+                    <div className="p-3 border-b border-zinc-800/80 space-y-2.5">
                       <input
                         type="text"
-                        placeholder="Search by sender, subject, or preview..."
+                        placeholder="Search these conversations..."
                         value={mailSearchQuery}
                         onChange={(e) => setMailSearchQuery(e.target.value)}
                         className="w-full px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
                       />
+                      <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-mono">
+                        {[
+                          { id: 'all', label: `All (${teamScopedMails.length})` },
+                          { id: 'needs_reply', label: `Needs reply (${needsReplyCount})` },
+                          { id: 'breached', label: `Breached (${breachedCount})` },
+                          { id: 'done', label: `Done (${doneCount})` },
+                        ].map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setInboxStatusFilter(tab.id as any)}
+                            className={`px-2 py-0.5 rounded-md border transition-colors cursor-pointer ${
+                              inboxStatusFilter === tab.id
+                                ? 'bg-zinc-800 text-zinc-100 border-zinc-700'
+                                : 'bg-zinc-950 text-zinc-500 border-zinc-800/80 hover:text-zinc-300'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/60 max-h-[540px]">
-                      {companyMails
-                        .filter((m) => {
-                          if (selectedInboxTeamId !== 'all' && m.team_id !== selectedInboxTeamId) return false;
-                          if (!mailSearchQuery.trim()) return true;
-                          const q = mailSearchQuery.toLowerCase();
-                          return (
-                            m.from_email?.toLowerCase().includes(q) ||
-                            m.from_name?.toLowerCase().includes(q) ||
-                            m.subject?.toLowerCase().includes(q) ||
-                            m.snippet?.toLowerCase().includes(q) ||
-                            m.body?.toLowerCase().includes(q)
-                          );
-                        })
-                        .map((mail) => (
+                    <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/60 max-h-[560px]">
+                      {filteredInboxMails.length === 0 ? (
+                        <div className="p-8 text-center text-xs font-mono text-zinc-500">
+                          No emails match this filter.
+                        </div>
+                      ) : filteredInboxMails.map((mail) => {
+                        const sla = getMailSlaStatus(mail);
+                        return (
                           <button
                             key={mail.id}
                             type="button"
                             onClick={() => handleOpenCompanyMail(mail)}
-                            className={`w-full text-left p-3.5 transition-colors cursor-pointer space-y-1 ${
+                            className={`w-full text-left p-3.5 transition-colors cursor-pointer space-y-1.5 ${
                               selectedCompanyMail?.id === mail.id
                                 ? 'bg-indigo-950/30 border-l-2 border-indigo-500'
                                 : 'hover:bg-zinc-900/90'
@@ -6028,133 +6344,277 @@ export default function DashboardPage() {
                               <span className="text-xs font-semibold text-zinc-100 truncate">
                                 {mail.from_name || mail.from_email || 'Unknown Sender'}
                               </span>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                {mail.team_name && (
-                                  <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700">
-                                    {mail.team_name}
-                                  </span>
-                                )}
-                                <span
-                                  className={`text-[9px] font-mono px-1.5 py-0.5 rounded-full ${
-                                    mail.reply_status === 'replied'
-                                      ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-800/70'
-                                      : 'bg-indigo-950/60 text-indigo-300 border border-indigo-800/70'
-                                  }`}
-                                >
-                                  {mail.reply_status}
-                                </span>
-                              </div>
+                              <span className="text-[10px] font-mono text-zinc-500 shrink-0">
+                                {new Date(mail.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              </span>
                             </div>
                             <div className="text-xs font-medium text-zinc-200 truncate">{mail.subject}</div>
-                            <div className="text-[11px] font-mono text-zinc-500 truncate">
+                            <div className="text-[11px] text-zinc-500 truncate">
                               {mail.snippet || mail.body}
                             </div>
-                            <div className="flex items-center justify-between text-[10px] font-mono text-zinc-600 pt-0.5">
-                              <span>{mail.campaign_name || 'Unipile Inbox'}</span>
-                              <span>{new Date(mail.created_at).toLocaleString()}</span>
-                            </div>
-                          </button>
-                        ))}
-                    </div>
-                  </div>
-
-                  {/* Right Pane: Mail Reader */}
-                  <div className="lg:col-span-7 rounded-xl bg-zinc-900/60 border border-zinc-800/80 p-5 flex flex-col space-y-4">
-                    {!selectedCompanyMail ? (
-                      <div className="flex-1 flex items-center justify-center text-xs font-mono text-zinc-500">
-                        Select an email on the left to read its full content.
-                      </div>
-                    ) : (
-                      <>
-                        <div className="pb-3 border-b border-zinc-800 space-y-1.5">
-                          <div className="flex items-start justify-between gap-3">
-                            <h2 className="text-base font-semibold text-zinc-100 leading-snug">
-                              {selectedCompanyMail.subject}
-                            </h2>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {companyMailSource && !loadingCompanyMailDetail && (
+                            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                              {mail.team_name && (
+                                <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700">
+                                  {mail.team_name}
+                                </span>
+                              )}
+                              {sla && (
                                 <span
-                                  className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                                    companyMailSource === 'unipile_live'
-                                      ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/70'
-                                      : 'bg-zinc-900 text-zinc-400 border-zinc-700'
+                                  className={`text-[9px] font-mono px-1.5 py-0.5 rounded border ${
+                                    sla.overdue
+                                      ? 'bg-rose-950/60 text-rose-300 border-rose-800/70'
+                                      : 'bg-amber-950/60 text-amber-300 border-amber-800/70'
                                   }`}
                                 >
-                                  {companyMailSource === 'unipile_live' ? '● Live from Unipile' : '● Stored in DB'}
+                                  ⏱ {sla.label}
                                 </span>
                               )}
                               <span
-                                className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
-                                  selectedCompanyMail.reply_status === 'replied'
+                                className={`text-[9px] font-mono px-1.5 py-0.5 rounded ${
+                                  mail.reply_status === 'replied'
                                     ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-800/70'
                                     : 'bg-indigo-950/60 text-indigo-300 border border-indigo-800/70'
                                 }`}
                               >
-                                {selectedCompanyMail.reply_status}
+                                {mail.reply_status}
                               </span>
+                              {(mail.notes_count || 0) > 0 && (
+                                <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-950/40 text-amber-300 border border-amber-800/60">
+                                  💬 {mail.notes_count}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Column 3: Mail Reader + Internal Notes / Comments */}
+                  <div className="lg:col-span-6 rounded-xl bg-zinc-900/60 border border-zinc-800/80 p-5 flex flex-col justify-between space-y-4">
+                    {!selectedCompanyMail ? (
+                      <div className="flex-1 flex items-center justify-center text-xs font-mono text-zinc-500">
+                        Select an email on the left to read its full content and team notes.
+                      </div>
+                    ) : (
+                      <>
+                        <div className="space-y-4 flex-1 flex flex-col min-h-0">
+                          <div className="pb-3 border-b border-zinc-800 space-y-2">
+                            <div className="flex items-start justify-between gap-3">
+                              <h2 className="text-base font-semibold text-zinc-100 leading-snug">
+                                {selectedCompanyMail.subject}
+                              </h2>
+                              <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                                {companyMailSource && !loadingCompanyMailDetail && (
+                                  <span
+                                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                                      companyMailSource === 'unipile_live'
+                                        ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/70'
+                                        : companyMailSource === 'redis_cache'
+                                        ? 'bg-sky-950/60 text-sky-300 border-sky-800/70'
+                                        : 'bg-zinc-900 text-zinc-400 border-zinc-700'
+                                    }`}
+                                  >
+                                    {companyMailSource === 'unipile_live'
+                                      ? '● Live from Unipile'
+                                      : companyMailSource === 'redis_cache'
+                                      ? '● Cached (Redis 1h)'
+                                      : '● Stored in DB'}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={loadingCompanyMailDetail}
+                                  onClick={() => handleOpenCompanyMail(selectedCompanyMail, true)}
+                                  className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 transition-colors cursor-pointer disabled:opacity-50"
+                                  title="Bypass Redis cache and reload live from Unipile"
+                                >
+                                  ↻ Reload
+                                </button>
+                                {formatReplyGoal(selectedCompanyMail.team_reply_goal_minutes) && (
+                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-950/50 text-amber-300 border border-amber-800/70">
+                                    ⏱ SLA: {formatReplyGoal(selectedCompanyMail.team_reply_goal_minutes)}
+                                  </span>
+                                )}
+                                <span
+                                  className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
+                                    selectedCompanyMail.reply_status === 'replied'
+                                      ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-800/70'
+                                      : 'bg-indigo-950/60 text-indigo-300 border border-indigo-800/70'
+                                  }`}
+                                >
+                                  {selectedCompanyMail.reply_status}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2.5 text-xs">
+                              <div className="w-7 h-7 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-[11px] font-semibold text-zinc-200 shrink-0">
+                                {(selectedCompanyMail.from_name || selectedCompanyMail.from_email || 'U')[0].toUpperCase()}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="font-mono text-zinc-200 truncate">
+                                  {selectedCompanyMail.from_name
+                                    ? `${selectedCompanyMail.from_name} <${selectedCompanyMail.from_email}>`
+                                    : selectedCompanyMail.from_email}
+                                </div>
+                                <div className="text-[10px] font-mono text-zinc-500 flex items-center gap-3 flex-wrap">
+                                  {selectedCompanyMail.to_email && <span>To: {selectedCompanyMail.to_email}</span>}
+                                  <span>{new Date(selectedCompanyMail.created_at).toLocaleString()}</span>
+                                  {selectedCompanyMail.team_name && (
+                                    <span className="text-emerald-300">Team: {selectedCompanyMail.team_name}</span>
+                                  )}
+                                </div>
+                              </div>
                             </div>
                           </div>
-                          <div className="text-xs font-mono text-zinc-400 flex flex-wrap gap-x-4 gap-y-1">
-                            <span>
-                              From:{' '}
-                              <span className="text-zinc-200">
-                                {selectedCompanyMail.from_name
-                                  ? `${selectedCompanyMail.from_name} <${selectedCompanyMail.from_email}>`
-                                  : selectedCompanyMail.from_email}
-                              </span>
-                            </span>
-                            {selectedCompanyMail.to_email && (
-                              <span>
-                                To: <span className="text-zinc-300">{selectedCompanyMail.to_email}</span>
-                              </span>
+
+                          <div className="space-y-3 flex-1 overflow-y-auto max-h-[360px] pr-1">
+                            {loadingCompanyMailDetail ? (
+                              <div className="p-8 rounded-lg bg-zinc-950 border border-zinc-800/80 flex items-center justify-center gap-2 text-xs font-mono text-zinc-400">
+                                <div className="w-4 h-4 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+                                <span>Fetching full email content from Unipile...</span>
+                              </div>
+                            ) : (
+                              <div className="p-4 rounded-lg bg-zinc-950 border border-zinc-800/80 text-xs text-zinc-200 whitespace-pre-wrap leading-relaxed font-sans">
+                                {selectedCompanyMail.body || selectedCompanyMail.snippet || 'No email body available.'}
+                              </div>
                             )}
-                            <span>{new Date(selectedCompanyMail.created_at).toLocaleString()}</span>
-                          </div>
-                          <div className="flex items-center gap-3 flex-wrap">
-                            {selectedCompanyMail.campaign_name && (
-                              <span className="text-[10px] font-mono text-indigo-300">
-                                Source: {selectedCompanyMail.campaign_name}
-                              </span>
+
+                            {selectedCompanyMail.ai_generated_reply && (
+                              <div className="p-3.5 rounded-lg bg-indigo-950/25 border border-indigo-800/50 space-y-1.5">
+                                <div className="flex items-center justify-between text-[10px] font-mono uppercase text-indigo-300 font-semibold">
+                                  <span>AI Generated Reply</span>
+                                  {selectedCompanyMail.ai_model_used && (
+                                    <span className="text-indigo-400">Model: {selectedCompanyMail.ai_model_used}</span>
+                                  )}
+                                </div>
+                                <div className="text-xs text-indigo-100 whitespace-pre-wrap leading-relaxed font-sans">
+                                  {selectedCompanyMail.ai_generated_reply}
+                                </div>
+                              </div>
                             )}
-                            {selectedCompanyMail.team_name && (
-                              <span className="text-[10px] font-mono text-emerald-300">
-                                Team Inbox: {selectedCompanyMail.team_name}
-                              </span>
+
+                            {/* Internal Team Notes & Comments */}
+                            {selectedMailNotes.length > 0 && (
+                              <div className="space-y-2 pt-2 border-t border-zinc-800/80">
+                                <div className="text-[10px] font-mono uppercase tracking-wider text-amber-300">
+                                  Team Notes &amp; Comments ({selectedMailNotes.length})
+                                </div>
+                                {selectedMailNotes.map((n) => (
+                                  <div
+                                    key={n.id}
+                                    className={`p-3 rounded-lg border text-xs space-y-1 ${
+                                      n.note_type === 'comment'
+                                        ? 'bg-indigo-950/20 border-indigo-800/50'
+                                        : 'bg-amber-950/20 border-amber-800/50'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="font-semibold text-zinc-200">
+                                          {n.author_name || n.author_email}
+                                        </span>
+                                        <span className="px-1.5 py-0.2 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 uppercase">
+                                          {n.author_role}
+                                        </span>
+                                        <span
+                                          className={`px-1.5 py-0.2 rounded uppercase ${
+                                            n.note_type === 'comment'
+                                              ? 'bg-indigo-950 text-indigo-300'
+                                              : 'bg-amber-950 text-amber-300'
+                                          }`}
+                                        >
+                                          {n.note_type}
+                                        </span>
+                                      </div>
+                                      <span className="text-zinc-500">
+                                        {new Date(n.created_at).toLocaleString()}
+                                      </span>
+                                    </div>
+                                    <p className="text-zinc-200 whitespace-pre-wrap leading-relaxed">
+                                      {n.content}
+                                    </p>
+                                  </div>
+                                ))}
+                              </div>
                             )}
                           </div>
                         </div>
 
-                        <div className="space-y-2 flex-1 overflow-y-auto max-h-[380px] pr-1">
-                          {loadingCompanyMailDetail ? (
-                            <div className="p-8 rounded-lg bg-zinc-950 border border-zinc-800/80 flex items-center justify-center gap-2 text-xs font-mono text-zinc-400">
-                              <div className="w-4 h-4 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
-                              <span>Fetching full email content from Unipile...</span>
-                            </div>
-                          ) : (
-                            <div className="p-3.5 rounded-lg bg-zinc-950 border border-zinc-800/80 text-xs text-zinc-200 whitespace-pre-wrap leading-relaxed font-sans">
-                              {selectedCompanyMail.body || selectedCompanyMail.snippet || 'No email body available.'}
-                            </div>
+                        {/* Bottom Action Bar: Attach Note / Comment */}
+                        <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+                          {noteComposerMode && (
+                            <form onSubmit={handleAddMailNote} className="space-y-2">
+                              <textarea
+                                rows={2}
+                                required
+                                placeholder={
+                                  noteComposerMode === 'comment'
+                                    ? 'Write an internal team comment on this email...'
+                                    : 'Attach an internal note to this email...'
+                                }
+                                value={noteInput}
+                                onChange={(e) => setNoteInput(e.target.value)}
+                                className="w-full p-2.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-amber-500 focus:outline-none"
+                              />
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setNoteComposerMode(null);
+                                    setNoteInput('');
+                                  }}
+                                  className="px-3 py-1 rounded-md bg-zinc-900 hover:bg-zinc-800 text-zinc-400 text-xs cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="submit"
+                                  disabled={savingMailNote || !noteInput.trim()}
+                                  className="px-3.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs disabled:opacity-50 cursor-pointer"
+                                >
+                                  {savingMailNote
+                                    ? 'Saving...'
+                                    : noteComposerMode === 'comment'
+                                    ? 'Post Comment'
+                                    : 'Save Note'}
+                                </button>
+                              </div>
+                            </form>
                           )}
 
-                          {selectedCompanyMail.ai_generated_reply && (
-                            <div className="p-3.5 rounded-lg bg-indigo-950/25 border border-indigo-800/50 space-y-1.5">
-                              <div className="flex items-center justify-between text-[10px] font-mono uppercase text-indigo-300 font-semibold">
-                                <span>AI Generated Reply</span>
-                                {selectedCompanyMail.ai_model_used && (
-                                  <span className="text-indigo-400">Model: {selectedCompanyMail.ai_model_used}</span>
-                                )}
-                              </div>
-                              <div className="text-xs text-indigo-100 whitespace-pre-wrap leading-relaxed font-sans">
-                                {selectedCompanyMail.ai_generated_reply}
-                              </div>
-                            </div>
-                          )}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => setNoteComposerMode(noteComposerMode === 'note' ? null : 'note')}
+                              className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                                noteComposerMode === 'note'
+                                  ? 'bg-amber-950/60 text-amber-200 border-amber-700'
+                                  : 'bg-zinc-950 hover:bg-zinc-900 text-zinc-300 border-zinc-800'
+                              }`}
+                            >
+                              📝 Note
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setNoteComposerMode(noteComposerMode === 'comment' ? null : 'comment')}
+                              className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                                noteComposerMode === 'comment'
+                                  ? 'bg-indigo-950/60 text-indigo-200 border-indigo-700'
+                                  : 'bg-zinc-950 hover:bg-zinc-900 text-zinc-300 border-zinc-800'
+                              }`}
+                            >
+                              💬 Comment
+                            </button>
+                          </div>
                         </div>
                       </>
                     )}
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </div>
           )}
 
