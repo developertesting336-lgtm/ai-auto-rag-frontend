@@ -91,6 +91,8 @@ import {
   deleteCompanyTeam,
   assignTeamMembers,
   removeTeamMember,
+  assignTeamEmails,
+  removeTeamEmail,
   fetchConnectedEmails,
   addConnectedEmail,
   updateConnectedEmail,
@@ -821,6 +823,9 @@ export default function DashboardPage() {
   const [teamForAssignment, setTeamForAssignment] = useState<TeamItem | null>(null);
   const [selectedMemberIdsForTeam, setSelectedMemberIdsForTeam] = useState<string[]>([]);
   const [assigningMembers, setAssigningMembers] = useState(false);
+  const [teamForEmailAssignment, setTeamForEmailAssignment] = useState<TeamItem | null>(null);
+  const [selectedEmailIdsForTeam, setSelectedEmailIdsForTeam] = useState<string[]>([]);
+  const [assigningTeamEmails, setAssigningTeamEmails] = useState(false);
 
   // Company Incoming Mails (Unified Team Inbox for all team members)
   const companyMails = useAppSelector((s) => s.company.companyMails);
@@ -1647,6 +1652,46 @@ export default function DashboardPage() {
   const handleOpenAssignMembersModal = (team: TeamItem) => {
     setTeamForAssignment(team);
     setSelectedMemberIdsForTeam([]);
+  };
+
+  const handleOpenAssignEmailsModal = (team: TeamItem) => {
+    setTeamForEmailAssignment(team);
+    setSelectedEmailIdsForTeam([]);
+  };
+
+  const handleSaveTeamEmailAssignments = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !company || !teamForEmailAssignment || selectedEmailIdsForTeam.length === 0) return;
+    setAssigningTeamEmails(true);
+    try {
+      const res = await assignTeamEmails(
+        company.id,
+        teamForEmailAssignment.id,
+        { connected_email_ids: selectedEmailIdsForTeam },
+        token
+      );
+      if (res.success) {
+        toast.success(res.message || 'Connected emails assigned to team.');
+        setTeamForEmailAssignment(null);
+        setSelectedEmailIdsForTeam([]);
+        await loadMembersAndTeams(company.id, token);
+      } else {
+        toast.error(res.error || 'Failed to assign connected emails.');
+      }
+    } finally {
+      setAssigningTeamEmails(false);
+    }
+  };
+
+  const handleRemoveEmailFromTeam = async (teamId: string, connectedEmailId: string) => {
+    if (!token || !company) return;
+    const res = await removeTeamEmail(company.id, teamId, connectedEmailId, token);
+    if (res.success) {
+      toast.success('Connected email removed from team.');
+      await loadMembersAndTeams(company.id, token);
+    } else {
+      toast.error(res.error || 'Failed to remove connected email.');
+    }
   };
 
   const handleSaveTeamAssignments = async (e: React.FormEvent) => {
@@ -5285,6 +5330,13 @@ export default function DashboardPage() {
                               </button>
                               <button
                                 type="button"
+                                onClick={() => handleOpenAssignEmailsModal(team)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium transition-colors cursor-pointer"
+                              >
+                                + Email
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => setTeamToDelete(team)}
                                 className="p-1.5 rounded-lg hover:bg-rose-950/40 text-zinc-500 hover:text-rose-400 transition-colors cursor-pointer"
                                 title="Delete team"
@@ -5336,9 +5388,145 @@ export default function DashboardPage() {
                             </div>
                           )}
                         </div>
+
+                        <div className="pt-2 border-t border-zinc-800/70 space-y-2">
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block">
+                            Assigned Connected Emails (Auto-Route)
+                          </span>
+                          {(team.connected_emails || []).length === 0 ? (
+                            <p className="text-xs font-mono text-zinc-600 py-1.5">
+                              No connected emails routed to this team yet.
+                            </p>
+                          ) : (
+                            <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                              {(team.connected_emails || []).map((ce) => (
+                                <div
+                                  key={ce.id}
+                                  className="px-2.5 py-1.5 rounded-lg bg-zinc-950/70 border border-emerald-900/50 flex items-center justify-between gap-2 text-xs"
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                                    <span className="font-mono text-emerald-300 truncate">
+                                      {ce.email_address}
+                                    </span>
+                                    {ce.label && (
+                                      <span className="text-[10px] text-zinc-500 truncate">
+                                        ({ce.label})
+                                      </span>
+                                    )}
+                                  </div>
+                                  {canManageCompany && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveEmailFromTeam(team.id, ce.id)}
+                                      className="text-zinc-500 hover:text-rose-400 text-[11px] font-mono px-1.5 py-0.5 rounded hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
+                                      title="Unlink email from team"
+                                    >
+                                      ✕
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+
+              {/* MODAL: Assign Connected Emails to Team */}
+              {teamForEmailAssignment && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+                      <div>
+                        <h2 className="text-base font-semibold text-zinc-100">
+                          Assign Connected Emails to {teamForEmailAssignment.name}
+                        </h2>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          Incoming emails on selected mailboxes will automatically land in this team&apos;s inbox.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTeamForEmailAssignment(null)}
+                        className="text-zinc-400 hover:text-white p-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleSaveTeamEmailAssignments} className="space-y-4 text-xs">
+                      {(() => {
+                        const alreadyIds = new Set((teamForEmailAssignment.connected_emails || []).map((ce) => ce.id));
+                        const availableEmails = connectedEmails.filter((ce) => !alreadyIds.has(ce.id));
+                        if (availableEmails.length === 0) {
+                          return (
+                            <div className="p-4 rounded-lg bg-zinc-900/60 border border-zinc-800 text-center text-zinc-400 font-mono">
+                              All connected emails are already assigned to this team, or no connected emails exist yet.
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
+                            {availableEmails.map((ce) => {
+                              const checked = selectedEmailIdsForTeam.includes(ce.id);
+                              return (
+                                <label
+                                  key={ce.id}
+                                  className={`flex items-center justify-between p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                                    checked
+                                      ? 'bg-emerald-950/30 border-emerald-500/60'
+                                      : 'bg-zinc-900/60 border-zinc-800 hover:border-zinc-700'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={(e) => {
+                                        if (e.target.checked) {
+                                          setSelectedEmailIdsForTeam((prev) => [...prev, ce.id]);
+                                        } else {
+                                          setSelectedEmailIdsForTeam((prev) => prev.filter((id) => id !== ce.id));
+                                        }
+                                      }}
+                                      className="rounded border-zinc-700 bg-zinc-950 text-emerald-500"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="font-mono text-emerald-300 truncate">{ce.email_address}</div>
+                                      <div className="text-[10px] text-zinc-500 truncate">
+                                        {ce.label || 'Mailbox'} • {ce.unipile_account_id}
+                                      </div>
+                                    </div>
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
+
+                      <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                        <button
+                          type="button"
+                          onClick={() => setTeamForEmailAssignment(null)}
+                          className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 font-medium cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={assigningTeamEmails || selectedEmailIdsForTeam.length === 0}
+                          className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                        >
+                          {assigningTeamEmails ? 'Assigning...' : 'Assign Emails'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
                 </div>
               )}
 

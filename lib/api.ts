@@ -80,6 +80,13 @@ export interface TeamMemberAssignment {
   assigned_at?: string;
 }
 
+export interface TeamConnectedEmailRef {
+  id: string;
+  label?: string | null;
+  email_address: string;
+  unipile_account_id?: string;
+}
+
 export interface TeamItem {
   id: string;
   company_id: string;
@@ -88,6 +95,7 @@ export interface TeamItem {
   reply_goal_minutes?: number | null;
   created_by?: string | null;
   members: TeamMemberAssignment[];
+  connected_emails?: TeamConnectedEmailRef[];
   created_at: string;
   updated_at: string;
 }
@@ -1015,6 +1023,44 @@ export async function removeTeamMember(
 ): Promise<{ success: boolean; message?: string; error?: string }> {
   try {
     const res = await fetch(`${API_BASE}/api/companies/${companyId}/teams/${teamId}/members/${companyUserId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function assignTeamEmails(
+  companyId: string,
+  teamId: string,
+  data: { connected_email_ids: string[] },
+  token: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/teams/${teamId}/emails`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function removeTeamEmail(
+  companyId: string,
+  teamId: string,
+  connectedEmailId: string,
+  token: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/teams/${teamId}/emails/${connectedEmailId}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
     });
