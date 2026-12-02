@@ -122,6 +122,11 @@ export interface CompanyMailItem {
   subject: string;
   snippet?: string;
   body: string;
+  tag?: string | null;
+  assigned_to?: string | null;
+  assigned_to_name?: string | null;
+  assigned_to_email?: string | null;
+  inbox_state?: 'open' | 'waiting' | 'resolved';
   reply_status: string;
   ai_generated_reply?: string | null;
   ai_model_used?: string | null;
@@ -880,6 +885,35 @@ export async function addCompanyEmailNote(
   }
 }
 
+export async function assignCompanyEmail(
+  companyId: string,
+  mailId: string,
+  data: { assigned_to?: string | null; inbox_state?: 'open' | 'waiting' | 'resolved' },
+  token: string
+): Promise<{
+  success: boolean;
+  assigned_to?: string | null;
+  assigned_to_name?: string | null;
+  assigned_to_email?: string | null;
+  inbox_state?: 'open' | 'waiting' | 'resolved';
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/emails/${mailId}/assign`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
 export async function syncCompanyEmailsFromUnipile(
   companyId: string,
   token: string
@@ -1042,6 +1076,7 @@ export async function updateConnectedEmail(
     label?: string;
     email_address?: string;
     unipile_account_ref_id?: string;
+    unipile_account_id?: string;
     status?: 'active' | 'disabled';
   },
   token: string
@@ -1099,7 +1134,7 @@ export async function addUnipileAccount(
   companyId: string,
   data: {
     account_name: string;
-    unipile_account_id: string;
+    unipile_account_id?: string;
     unipile_dsn: string;
     unipile_api_key: string;
   },

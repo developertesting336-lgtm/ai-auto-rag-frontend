@@ -85,6 +85,7 @@ import {
   fetchCompanyEmailById,
   syncCompanyEmailsFromUnipile,
   addCompanyEmailNote,
+  assignCompanyEmail,
   createCompanyTeam,
   updateCompanyTeam,
   deleteCompanyTeam,
@@ -833,6 +834,10 @@ export default function DashboardPage() {
   const [companyMailSource, setCompanyMailSource] = useState<'unipile_live' | 'redis_cache' | 'database' | null>(null);
   const [selectedInboxTeamId, setSelectedInboxTeamId] = useState<string>('all');
   const [inboxStatusFilter, setInboxStatusFilter] = useState<'all' | 'needs_reply' | 'at_risk' | 'breached' | 'done'>('all');
+  const [inboxBucketFilter, setInboxBucketFilter] = useState<'all' | 'unassigned' | 'assigned' | 'waiting' | 'resolved'>('all');
+  const [assigningMail, setAssigningMail] = useState(false);
+  const [assignDropdownOpen, setAssignDropdownOpen] = useState(false);
+  const [stateDropdownOpen, setStateDropdownOpen] = useState(false);
   const [selectedMailNotes, setSelectedMailNotes] = useState<EmailNoteItem[]>([]);
   const [noteComposerMode, setNoteComposerMode] = useState<'note' | 'comment' | null>(null);
   const [noteInput, setNoteInput] = useState('');
@@ -952,6 +957,7 @@ export default function DashboardPage() {
     label: '',
     email_address: '',
     unipile_account_ref_id: '',
+    unipile_account_id: '',
   });
   const [savingConnectedEmail, setSavingConnectedEmail] = useState(false);
   const [connectedEmailToDelete, setConnectedEmailToDelete] = useState<ConnectedEmailItem | null>(null);
@@ -1169,7 +1175,8 @@ export default function DashboardPage() {
     loadApiKeys(token);
     loadBillingData(token);
     loadHealthData(token, true);
-    setPushPermission(getNotificationPermission());
+    const currentPerm = getNotificationPermission();
+    setPushPermission(currentPerm);
 
     if (typeof window !== 'undefined') {
       const searchParams = new URLSearchParams(window.location.search);
@@ -1188,6 +1195,49 @@ export default function DashboardPage() {
       }
     }
   }, [authInitialized, user, token, router]);
+
+  const seenCompanyMailIdsRef = useRef<Set<string>>(new Set());
+  const mailWatcherInitializedRef = useRef(false);
+
+  // Real-time 10-second incoming mail watcher (live dashboard update + desktop notification)
+  useEffect(() => {
+    if (!token || !company?.id) return;
+
+    const pollIncomingMails = async () => {
+      try {
+        const res = await fetchCompanyEmails(company.id, token);
+        if (!res.success || !res.emails) return;
+
+        if (!mailWatcherInitializedRef.current) {
+          res.emails.forEach((m) => seenCompanyMailIdsRef.current.add(m.id));
+          mailWatcherInitializedRef.current = true;
+          return;
+        }
+
+        const newMails = res.emails.filter((m) => !seenCompanyMailIdsRef.current.has(m.id));
+        if (newMails.length > 0) {
+          newMails.forEach((m) => {
+            seenCompanyMailIdsRef.current.add(m.id);
+            const sender = m.from_name || m.from_email || 'Unknown Sender';
+            const tagPrefix = m.tag ? `[${m.tag}] ` : '';
+            toast.info(`New mail from ${sender}: ${tagPrefix}${m.subject}`);
+            if (getNotificationPermission() === 'granted') {
+              showPushNotification(`New Email: ${m.subject}`, {
+                body: `From: ${sender}${m.tag ? ` • Tag: ${m.tag}` : ''}`,
+                tag: `company-mail-${m.id}`,
+              });
+            }
+          });
+          setCompanyMails(res.emails);
+        }
+      } catch {
+        // silent background poll
+      }
+    };
+
+    const interval = setInterval(pollIncomingMails, 10000);
+    return () => clearInterval(interval);
+  }, [token, company?.id]);
 
   // Background 60-second polling for real-time alerts and push dispatch
   useEffect(() => {
@@ -1293,6 +1343,8 @@ export default function DashboardPage() {
         setUnipileAccounts([]);
       }
       if (mailRes.success && mailRes.emails) {
+        mailRes.emails.forEach((m) => seenCompanyMailIdsRef.current.add(m.id));
+        mailWatcherInitializedRef.current = true;
         setCompanyMails(mailRes.emails);
         setSelectedCompanyMail((prev) =>
           prev ? (mailRes.emails!.find((e) => e.id === prev.id) || mailRes.emails![0] || null) : (mailRes.emails![0] || null)
@@ -1500,10 +1552,20 @@ export default function DashboardPage() {
     if (!goalMinutes || goalMinutes <= 0 || mail.reply_status === 'replied') return null;
     const elapsedMinutes = Math.floor((Date.now() - new Date(mail.created_at).getTime()) / 60000);
     const remaining = goalMinutes - elapsedMinutes;
-    if (remaining < 0) {
-      return { label: `Overdue ${formatReplyGoal(Math.abs(remaining)) || '1m'}`, overdue: true };
+    if (remaining <= 0) {
+      return {
+        label: `Breached · ${formatReplyGoal(Math.abs(remaining)) || '1m'} over`,
+        overdue: true,
+        atRisk: false,
+      };
     }
-    return { label: `Due in ${formatReplyGoal(Math.max(1, remaining))}`, overdue: false };
+    // At-risk when >= 2/3 of the reply goal time has elapsed (e.g. 2h of 3h passed, 1h left)
+    const isAtRisk = elapsedMinutes >= goalMinutes * (2 / 3);
+    return {
+      label: isAtRisk ? `At risk · ${formatReplyGoal(remaining)} left` : `Due in ${formatReplyGoal(remaining)}`,
+      overdue: false,
+      atRisk: isAtRisk,
+    };
   };
 
   const handleCreateTeam = async (e: React.FormEvent) => {
@@ -1617,6 +1679,8 @@ export default function DashboardPage() {
     setSelectedMailNotes([]);
     setNoteComposerMode(null);
     setNoteInput('');
+    setAssignDropdownOpen(false);
+    setStateDropdownOpen(false);
     if (!token || !company) return;
 
     setLoadingCompanyMailDetail(true);
@@ -1664,6 +1728,54 @@ export default function DashboardPage() {
     }
   };
 
+  const handleAssignCompanyMail = async (
+    mailId: string,
+    payload: { assigned_to?: string | null; inbox_state?: 'open' | 'waiting' | 'resolved' }
+  ) => {
+    if (!token || !company) return;
+    setAssigningMail(true);
+    try {
+      const res = await assignCompanyEmail(company.id, mailId, payload, token);
+      if (res.success) {
+        setCompanyMails((prev) =>
+          prev.map((m) =>
+            m.id === mailId
+              ? {
+                  ...m,
+                  assigned_to: res.assigned_to ?? m.assigned_to,
+                  assigned_to_name: res.assigned_to === null ? null : (res.assigned_to_name ?? m.assigned_to_name),
+                  assigned_to_email: res.assigned_to === null ? null : (res.assigned_to_email ?? m.assigned_to_email),
+                  inbox_state: res.inbox_state ?? m.inbox_state,
+                }
+              : m
+          )
+        );
+        setSelectedCompanyMail((prev) =>
+          prev && prev.id === mailId
+            ? {
+                ...prev,
+                assigned_to: res.assigned_to ?? prev.assigned_to,
+                assigned_to_name: res.assigned_to === null ? null : (res.assigned_to_name ?? prev.assigned_to_name),
+                assigned_to_email: res.assigned_to === null ? null : (res.assigned_to_email ?? prev.assigned_to_email),
+                inbox_state: res.inbox_state ?? prev.inbox_state,
+              }
+            : prev
+        );
+        toast.success(
+          payload.assigned_to !== undefined
+            ? res.assigned_to_name
+              ? `Assigned to ${res.assigned_to_name}`
+              : 'Email unassigned'
+            : `Marked as ${res.inbox_state}`
+        );
+      } else {
+        toast.error(res.error || 'Failed to update email.');
+      }
+    } finally {
+      setAssigningMail(false);
+    }
+  };
+
   const handleSyncUnipileEmails = async () => {
     if (!token || !company) return;
     setSyncingUnipileEmails(true);
@@ -1696,11 +1808,10 @@ export default function DashboardPage() {
     if (!token || !company) return;
     if (
       !unipileAccountForm.account_name.trim() ||
-      !unipileAccountForm.unipile_account_id.trim() ||
       !unipileAccountForm.unipile_dsn.trim() ||
       (!editingUnipileAccount && !unipileAccountForm.unipile_api_key.trim())
     ) {
-      toast.error('Account name, Unipile Account ID, DSN URL, and API Key are required.');
+      toast.error('Account name, DSN URL, and API Key are required.');
       return;
     }
 
@@ -1712,7 +1823,6 @@ export default function DashboardPage() {
           editingUnipileAccount.id,
           {
             account_name: unipileAccountForm.account_name.trim(),
-            unipile_account_id: unipileAccountForm.unipile_account_id.trim(),
             unipile_dsn: unipileAccountForm.unipile_dsn.trim(),
             ...(unipileAccountForm.unipile_api_key.trim()
               ? { unipile_api_key: unipileAccountForm.unipile_api_key.trim() }
@@ -1733,7 +1843,6 @@ export default function DashboardPage() {
           company.id,
           {
             account_name: unipileAccountForm.account_name.trim(),
-            unipile_account_id: unipileAccountForm.unipile_account_id.trim(),
             unipile_dsn: unipileAccountForm.unipile_dsn.trim(),
             unipile_api_key: unipileAccountForm.unipile_api_key.trim(),
           },
@@ -1794,8 +1903,8 @@ export default function DashboardPage() {
     e.preventDefault();
     if (!token || !company) return;
     const resolvedRefId = connectedEmailForm.unipile_account_ref_id || unipileAccounts[0]?.id || '';
-    if (!connectedEmailForm.email_address.trim() || !resolvedRefId) {
-      toast.error('Email address and a linked Unipile account are required.');
+    if (!connectedEmailForm.email_address.trim() || !connectedEmailForm.unipile_account_id.trim() || !resolvedRefId) {
+      toast.error('Email address, Unipile Account ID (acc_...), and a linked Unipile account are required.');
       return;
     }
 
@@ -1809,6 +1918,7 @@ export default function DashboardPage() {
             label: connectedEmailForm.label.trim(),
             email_address: connectedEmailForm.email_address.trim(),
             unipile_account_ref_id: resolvedRefId,
+            unipile_account_id: connectedEmailForm.unipile_account_id.trim(),
           },
           token
         );
@@ -1830,13 +1940,14 @@ export default function DashboardPage() {
             label: connectedEmailForm.label.trim() || undefined,
             email_address: connectedEmailForm.email_address.trim(),
             unipile_account_ref_id: resolvedRefId,
+            unipile_account_id: connectedEmailForm.unipile_account_id.trim(),
           },
           token
         );
         if (res.success && res.connectedEmail) {
           toast.success(res.message || 'Connected email linked.');
           setConnectedEmails((prev) => [res.connectedEmail!, ...prev]);
-          setConnectedEmailForm({ label: '', email_address: '', unipile_account_ref_id: '' });
+          setConnectedEmailForm({ label: '', email_address: '', unipile_account_ref_id: '', unipile_account_id: '' });
           setShowAddConnectedEmailModal(false);
         } else {
           toast.error(res.error || 'Failed to add connected email.');
@@ -2270,6 +2381,7 @@ export default function DashboardPage() {
             name: '',
             description: '',
             company_id: company?.id || '',
+            team_id: '',
             connected_email_id: '',
             unipile_api_key: '',
             unipile_account_id: '',
@@ -2900,21 +3012,20 @@ export default function DashboardPage() {
     }
   };
 
-  // Keep employees out of owner/admin-only sections
+  // Keep employees strictly in Inbox Views, Team Inboxes, and Settings
   useEffect(() => {
     if (currentCompanyRole === 'employee') {
-      const restricted: NavSection[] = ['company', 'connected-emails', 'chatbot', 'email', 'models', 'health', 'billing'];
-      if (restricted.includes(currentSection)) {
-        setCurrentSection('overview');
+      if (currentSection !== 'inbox' && currentSection !== 'settings') {
+        setCurrentSection('inbox');
       }
     }
   }, [currentCompanyRole, currentSection]);
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-zinc-950 text-zinc-400">
-        <div className="flex items-center gap-3">
-          <div className="w-4 h-4 border-2 border-zinc-600 border-t-zinc-200 rounded-full animate-spin" />
+      <div suppressHydrationWarning className="min-h-screen flex items-center justify-center bg-zinc-950 text-zinc-400">
+        <div suppressHydrationWarning className="flex items-center gap-3">
+          <div suppressHydrationWarning className="w-4 h-4 border-2 border-zinc-600 border-t-zinc-200 rounded-full animate-spin" />
           <span className="text-xs font-mono tracking-tight">initializing workspace...</span>
         </div>
       </div>
@@ -2938,7 +3049,7 @@ export default function DashboardPage() {
         className={`fixed inset-y-0 left-0 z-50 w-60 bg-zinc-900/90 backdrop-blur-xl border-r border-zinc-800/80 flex flex-col justify-between transition-transform duration-200 lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
       >
-        <div className="flex flex-col">
+        <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
           {/* Brand header */}
           <div className="h-14 px-4 flex items-center justify-between border-b border-zinc-800/80">
             <Link href="/" className="flex items-center gap-2 group">
@@ -2961,97 +3072,101 @@ export default function DashboardPage() {
             </button>
           </div>
 
-          {/* Workspace label */}
-          <div className="px-4 pt-4 pb-1.5">
-            <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">
-              Workspace
-            </span>
-          </div>
+          {/* Workspace label (hidden for employees) */}
+          {currentCompanyRole !== 'employee' && (
+            <div className="px-4 pt-4 pb-1.5">
+              <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">
+                Workspace
+              </span>
+            </div>
+          )}
 
           {/* Navigation Links - Strict compact row heights */}
-          <nav className="px-2 space-y-1">
-            <button
-              onClick={() => {
-                setCurrentSection('overview');
-                setSidebarOpen(false);
-              }}
-              className={`w-full h-9 px-2.5 rounded-md flex items-center gap-2.5 text-xs font-medium transition-colors ${currentSection === 'overview'
-                  ? 'bg-zinc-800 text-white shadow-xs'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                }`}
-            >
-              <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                <IconOverview className={currentSection === 'overview' ? 'text-zinc-100' : 'text-zinc-400'} />
-              </div>
-              <span className="truncate">Overview</span>
-            </button>
-
+          <nav className={`px-2 space-y-1 ${currentCompanyRole === 'employee' ? 'pt-2' : ''}`}>
             {currentCompanyRole !== 'employee' && (
-              <button
-                onClick={() => {
-                  setCurrentSection('company');
-                  setSidebarOpen(false);
-                }}
-                className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors ${currentSection === 'company'
-                    ? 'bg-zinc-800 text-white shadow-xs'
-                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                  }`}
-              >
-                <div className="flex items-center gap-2.5 truncate">
+              <>
+                <button
+                  onClick={() => {
+                    setCurrentSection('overview');
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full h-9 px-2.5 rounded-md flex items-center gap-2.5 text-xs font-medium transition-colors ${currentSection === 'overview'
+                      ? 'bg-zinc-800 text-white shadow-xs'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                    }`}
+                >
                   <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                    <IconBuilding className={currentSection === 'company' ? 'text-zinc-100' : 'text-zinc-400'} />
+                    <IconOverview className={currentSection === 'overview' ? 'text-zinc-100' : 'text-zinc-400'} />
                   </div>
-                  <span className="truncate">Company</span>
-                </div>
-                {company && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 ml-2" />}
-              </button>
+                  <span className="truncate">Overview</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setCurrentSection('company');
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors ${currentSection === 'company'
+                      ? 'bg-zinc-800 text-white shadow-xs'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                    }`}
+                >
+                  <div className="flex items-center gap-2.5 truncate">
+                    <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                      <IconBuilding className={currentSection === 'company' ? 'text-zinc-100' : 'text-zinc-400'} />
+                    </div>
+                    <span className="truncate">Company</span>
+                  </div>
+                  {company && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 ml-2" />}
+                </button>
+
+                <button
+                  onClick={() => {
+                    setCurrentSection('members');
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'members'
+                      ? 'bg-zinc-800 text-white shadow-xs'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                    }`}
+                >
+                  <div className="flex items-center gap-2.5 truncate">
+                    <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                      <IconUsers className={currentSection === 'members' ? 'text-zinc-100' : 'text-zinc-400'} />
+                    </div>
+                    <span className="truncate">Members</span>
+                  </div>
+                  {companyMembers.length > 0 && (
+                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/50 shrink-0 ml-2">
+                      {companyMembers.length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  onClick={() => {
+                    setCurrentSection('teams');
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'teams'
+                      ? 'bg-zinc-800 text-white shadow-xs'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                    }`}
+                >
+                  <div className="flex items-center gap-2.5 truncate">
+                    <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                      <IconLayers className={currentSection === 'teams' ? 'text-zinc-100' : 'text-zinc-400'} />
+                    </div>
+                    <span className="truncate">Teams</span>
+                  </div>
+                  {companyTeams.length > 0 && (
+                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/50 shrink-0 ml-2">
+                      {companyTeams.length}
+                    </span>
+                  )}
+                </button>
+              </>
             )}
-
-            <button
-              onClick={() => {
-                setCurrentSection('members');
-                setSidebarOpen(false);
-              }}
-              className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'members'
-                  ? 'bg-zinc-800 text-white shadow-xs'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                }`}
-            >
-              <div className="flex items-center gap-2.5 truncate">
-                <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                  <IconUsers className={currentSection === 'members' ? 'text-zinc-100' : 'text-zinc-400'} />
-                </div>
-                <span className="truncate">Members</span>
-              </div>
-              {companyMembers.length > 0 && (
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/50 shrink-0 ml-2">
-                  {companyMembers.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              onClick={() => {
-                setCurrentSection('teams');
-                setSidebarOpen(false);
-              }}
-              className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'teams'
-                  ? 'bg-zinc-800 text-white shadow-xs'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                }`}
-            >
-              <div className="flex items-center gap-2.5 truncate">
-                <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                  <IconLayers className={currentSection === 'teams' ? 'text-zinc-100' : 'text-zinc-400'} />
-                </div>
-                <span className="truncate">Teams</span>
-              </div>
-              {(currentCompanyRole === 'employee' ? myAssignedTeams : companyTeams).length > 0 && (
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/50 shrink-0 ml-2">
-                  {(currentCompanyRole === 'employee' ? myAssignedTeams : companyTeams).length}
-                </span>
-              )}
-            </button>
 
             {currentCompanyRole === 'owner' && (
               <button
@@ -3078,53 +3193,8 @@ export default function DashboardPage() {
               </button>
             )}
 
-            <button
-              onClick={() => {
-                setCurrentSection('inbox');
-                setSidebarOpen(false);
-              }}
-              className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'inbox'
-                  ? 'bg-zinc-800 text-white shadow-xs'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                }`}
-            >
-              <div className="flex items-center gap-2.5 truncate">
-                <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                  <IconMailOpen className={currentSection === 'inbox' ? 'text-zinc-100' : 'text-zinc-400'} />
-                </div>
-                <span className="truncate">Inbox / Mails</span>
-              </div>
-              {companyMails.length > 0 && (
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-300 border border-zinc-700/50 shrink-0 ml-2">
-                  {companyMails.length}
-                </span>
-              )}
-            </button>
-
             {currentCompanyRole !== 'employee' && (
               <>
-                <button
-                  onClick={() => {
-                    setCurrentSection('chatbot');
-                    setSidebarOpen(false);
-                  }}
-                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'chatbot'
-                      ? 'bg-zinc-800 text-white shadow-xs'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                    }`}
-                >
-                  <div className="flex items-center gap-2.5 truncate">
-                    <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                      <IconMessageSquare className={currentSection === 'chatbot' ? 'text-zinc-100' : 'text-zinc-400'} />
-                    </div>
-                    <span className="truncate">Website Chatbot</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                    {!hasActiveSubscription && <IconLock className="w-3.5 h-3.5 text-amber-400" />}
-                    {hasActiveSubscription && company?.api_key && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
-                  </div>
-                </button>
-
                 <button
                   onClick={() => {
                     setCurrentSection('email');
@@ -3149,6 +3219,28 @@ export default function DashboardPage() {
                       </span>
                     )}
                     {hasActiveSubscription && campaigns.some((c) => c.status === 'active') && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                  </div>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setCurrentSection('chatbot');
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'chatbot'
+                      ? 'bg-zinc-800 text-white shadow-xs'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                    }`}
+                >
+                  <div className="flex items-center gap-2.5 truncate">
+                    <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                      <IconMessageSquare className={currentSection === 'chatbot' ? 'text-zinc-100' : 'text-zinc-400'} />
+                    </div>
+                    <span className="truncate">Website Chatbot</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                    {!hasActiveSubscription && <IconLock className="w-3.5 h-3.5 text-amber-400" />}
+                    {hasActiveSubscription && company?.api_key && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
                   </div>
                 </button>
 
@@ -3245,6 +3337,80 @@ export default function DashboardPage() {
                   </span>
                 </button>
               </>
+            )}
+
+            {/* Sidebar Inbox Views & User's Team Inboxes */}
+            {company && (
+              <div className="pt-3 space-y-3">
+                <div className="space-y-0.5">
+                  <div className="px-2.5 pb-1 text-[10px] font-mono uppercase tracking-widest text-zinc-500">
+                    Inbox Views
+                  </div>
+                  {[
+                    { id: 'all', label: 'All Mails', count: companyMails.length },
+                    { id: 'needs_reply', label: 'Needs reply', count: companyMails.filter((m) => m.reply_status !== 'replied').length },
+                    {
+                      id: 'at_risk',
+                      label: 'At-risk threads',
+                      count: companyMails.filter((m) => getMailSlaStatus(m)?.atRisk).length,
+                    },
+                    { id: 'breached', label: 'Breached', count: companyMails.filter((m) => getMailSlaStatus(m)?.overdue).length },
+                    { id: 'done', label: 'Done', count: companyMails.filter((m) => m.reply_status === 'replied').length },
+                  ].map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => {
+                        setInboxStatusFilter(v.id as any);
+                        setInboxBucketFilter('all');
+                        if (v.id === 'all') setSelectedInboxTeamId('all');
+                        setCurrentSection('inbox');
+                        setSidebarOpen(false);
+                      }}
+                      className={`w-full h-8 px-2.5 rounded-md flex items-center justify-between text-xs transition-colors cursor-pointer ${
+                        currentSection === 'inbox' && inboxStatusFilter === v.id
+                          ? 'bg-zinc-800 text-white font-medium'
+                          : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                      }`}
+                    >
+                      <span className="truncate">{v.label}</span>
+                      <span className="text-[10px] font-mono text-zinc-500">{v.count}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {(canManageCompany ? companyTeams : myAssignedTeams).length > 0 && (
+                  <div className="space-y-0.5 pt-2 border-t border-zinc-800/70">
+                    <div className="px-2.5 pb-1 text-[10px] font-mono uppercase tracking-widest text-zinc-500">
+                      Team Inboxes
+                    </div>
+                    {(canManageCompany ? companyTeams : myAssignedTeams).map((team, idx) => {
+                      const dotColors = ['bg-emerald-400', 'bg-indigo-400', 'bg-amber-400', 'bg-sky-400', 'bg-rose-400'];
+                      return (
+                        <button
+                          key={team.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedInboxTeamId(team.id);
+                            setCurrentSection('inbox');
+                            setSidebarOpen(false);
+                          }}
+                          className={`w-full h-8 px-2.5 rounded-md flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
+                            currentSection === 'inbox' && selectedInboxTeamId === team.id
+                              ? 'bg-indigo-950/50 text-indigo-300 border border-indigo-800/60 font-medium'
+                              : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${dotColors[idx % dotColors.length]}`} />
+                            <span className="truncate">{team.name}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             )}
 
             <button
@@ -3371,6 +3537,29 @@ export default function DashboardPage() {
           )}
 
           <div className="flex items-center gap-3">
+            {/* Browser Notification Permission Button / Indicator */}
+            {isNotificationSupported() && (
+              pushPermission === 'granted' ? (
+                <span
+                  className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-mono bg-emerald-950/40 border border-emerald-800/60 text-emerald-300"
+                  title="Desktop email notifications are enabled"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                  <span>Alerts On</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleRequestPushPermission}
+                  className="h-8 px-2.5 rounded-lg bg-amber-950/40 hover:bg-amber-900/50 border border-amber-700/70 text-amber-200 text-[11px] font-mono flex items-center gap-1.5 transition-colors cursor-pointer"
+                  title="Enable browser desktop notifications for incoming emails"
+                >
+                  <span>🔔</span>
+                  <span className="hidden sm:inline">Enable Alerts</span>
+                </button>
+              )
+            )}
+
             {/* Multi-Company / Chatbot Switcher Dropdown */}
             <div className="relative">
               <button
@@ -3459,7 +3648,13 @@ export default function DashboardPage() {
         </header>
 
         {/* Dynamic Page Content */}
-        <main className="flex-1 p-6 sm:p-8 max-w-6xl w-full mx-auto space-y-8">
+        <main
+          className={
+            currentSection === 'inbox'
+              ? 'flex-1 flex flex-col min-w-0 h-[calc(100vh-3.5rem)] overflow-hidden'
+              : 'flex-1 p-6 sm:p-8 max-w-6xl w-full mx-auto space-y-8'
+          }
+        >
           {/* =========================================================================
               VIEW 1: OVERVIEW (MODERN EXECUTIVE SUMMARY)
           ========================================================================= */}
@@ -5454,7 +5649,7 @@ export default function DashboardPage() {
                     )}
                   </div>
                   <p className="text-xs text-zinc-400 mt-1 max-w-2xl leading-relaxed">
-                    Connect Unipile email accounts for {company ? company.name : 'your company'}. Select any connected email when creating Email Campaigns.
+                    First configure your Unipile workspace credentials (Step 1), then connect individual email mailboxes with their own Account IDs (Step 2).
                   </p>
                 </div>
 
@@ -5468,64 +5663,87 @@ export default function DashboardPage() {
                       <IconRefresh className="w-3.5 h-3.5" />
                       <span>Refresh</span>
                     </button>
-                    {currentCompanyRole === 'owner' && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingUnipileAccount(null);
-                            setUnipileAccountForm({
-                              account_name: '',
-                              unipile_account_id: '',
-                              unipile_dsn: 'https://api.unipile.com',
-                              unipile_api_key: '',
-                            });
-                            setShowUnipileAccountKey(false);
-                            setShowAddUnipileAccountModal(true);
-                          }}
-                          className="h-9 px-3.5 rounded-lg bg-zinc-900 border border-indigo-500/40 hover:border-indigo-400 text-indigo-300 font-medium text-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <IconPlus className="w-3.5 h-3.5" />
-                          <span>Add Unipile Account</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingConnectedEmail(null);
-                            setConnectedEmailForm({
-                              label: '',
-                              email_address: '',
-                              unipile_account_ref_id: unipileAccounts[0]?.id || '',
-                            });
-                            setShowAddConnectedEmailModal(true);
-                          }}
-                          className="h-9 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs transition-colors inline-flex items-center gap-1.5 shadow-sm shadow-indigo-600/30 cursor-pointer"
-                        >
-                          <IconPlus className="w-3.5 h-3.5" />
-                          <span>Connect Email</span>
-                        </button>
-                      </>
-                    )}
                   </div>
                 )}
               </div>
 
-              {company && (
-                <div className="p-5 rounded-xl bg-zinc-900/50 border border-zinc-800/80 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-zinc-800/70">
+              {company && currentCompanyRole === 'owner' && (
+                <div className="p-4 rounded-xl bg-zinc-900/60 border border-sky-500/25 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-semibold">
+                          Real-Time Webhook
+                        </span>
+                        <h2 className="text-sm font-semibold text-zinc-100">
+                          Your Unique Unipile Webhook URL
+                        </h2>
+                      </div>
+                      <p className="text-[11px] text-zinc-400 mt-1">
+                        Paste this URL in <strong className="text-zinc-200">Unipile Dashboard v2 → Development → Webhooks → + Add endpoint</strong> and subscribe to <code className="text-sky-300">mail_received</code>.
+                      </p>
+                    </div>
+                    {unipileSettings?.webhook_url && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(unipileSettings.webhook_url!);
+                          setCopiedWebhook(true);
+                          toast.success('Unique webhook URL copied!');
+                          setTimeout(() => setCopiedWebhook(false), 2000);
+                        }}
+                        className="h-8 px-3 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-200 text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-auto"
+                      >
+                        {copiedWebhook ? <IconCheck className="w-3.5 h-3.5 text-emerald-400" /> : <IconCopy className="w-3.5 h-3.5" />}
+                        <span>{copiedWebhook ? 'Copied' : 'Copy Webhook URL'}</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 font-mono text-[11px] text-sky-300 break-all select-all">
+                    {unipileSettings?.webhook_url || 'Generating your unique webhook URL...'}
+                  </div>
+                </div>
+              )}
+
+              {company && (
+                <div className="p-5 rounded-xl bg-zinc-900/50 border border-indigo-500/25 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-zinc-800/70">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold">
+                          Step 1
+                        </span>
                         <h2 className="text-sm font-semibold text-zinc-100">
                           Unipile Accounts ({unipileAccounts.length})
                         </h2>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/70">
-                          Mail Send &amp; Fetch Engine
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-950 text-zinc-400 border border-zinc-800">
+                          Workspace DSN &amp; API Key
                         </span>
                       </div>
                       <p className="text-[11px] text-zinc-400 mt-1">
-                        Required from Unipile to send &amp; fetch emails: <code className="text-zinc-300">Unipile DSN URL</code>, <code className="text-zinc-300">Account ID</code>, and <code className="text-zinc-300">API Key</code> (encrypted with <code className="text-emerald-400">KEYS_HASH</code> + SHA-256 hashed in DB).
+                        Shared Unipile app credentials (<code className="text-zinc-300">DSN URL</code> + <code className="text-zinc-300">API Key</code>) used by your connected mailboxes.
                       </p>
                     </div>
+                    {currentCompanyRole === 'owner' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingUnipileAccount(null);
+                          setUnipileAccountForm({
+                            account_name: '',
+                            unipile_account_id: '',
+                            unipile_dsn: 'https://api.unipile.com',
+                            unipile_api_key: '',
+                          });
+                          setShowUnipileAccountKey(false);
+                          setShowAddUnipileAccountModal(true);
+                        }}
+                        className="h-8 px-3 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 font-medium text-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-auto"
+                      >
+                        <IconPlus className="w-3.5 h-3.5" />
+                        <span>Add Unipile Account</span>
+                      </button>
+                    )}
                   </div>
 
                   {loadingUnipileAccounts ? (
@@ -5572,9 +5790,6 @@ export default function DashboardPage() {
                                   ● {ua.status}
                                 </span>
                               </div>
-                              <div className="text-[11px] font-mono text-zinc-400 truncate mt-0.5">
-                                DSN: {ua.unipile_dsn}
-                              </div>
                             </div>
 
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -5620,8 +5835,8 @@ export default function DashboardPage() {
 
                           <div className="grid grid-cols-2 gap-2 text-[10px] font-mono">
                             <div className="p-2 rounded bg-zinc-900/70 border border-zinc-800/70">
-                              <span className="text-zinc-500 uppercase block text-[9px]">Account ID</span>
-                              <span className="text-zinc-200 truncate block mt-0.5">{ua.unipile_account_id}</span>
+                              <span className="text-zinc-500 uppercase block text-[9px]">DSN URL</span>
+                              <span className="text-zinc-200 truncate block mt-0.5">{ua.unipile_dsn}</span>
                             </div>
                             <div className="p-2 rounded bg-zinc-900/70 border border-zinc-800/70">
                               <span className="text-zinc-500 uppercase block text-[9px]">API Key (Hashed &amp; Encrypted)</span>
@@ -5647,20 +5862,60 @@ export default function DashboardPage() {
                     Go to Company Setup
                   </button>
                 </div>
-              ) : loadingConnectedEmails ? (
-                <div className="p-12 text-center text-xs font-mono text-zinc-500 animate-pulse">
+              ) : (
+                <div className="p-5 rounded-xl bg-zinc-900/50 border border-emerald-500/25 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-zinc-800/70">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">
+                          Step 2
+                        </span>
+                        <h2 className="text-sm font-semibold text-zinc-100">
+                          Connected Email Mailboxes ({connectedEmails.length})
+                        </h2>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-950 text-zinc-400 border border-zinc-800">
+                          Per-Email Account ID
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-zinc-400 mt-1">
+                        Individual email addresses linked to a Unipile Account above, each with its own <code className="text-zinc-300">acc_...</code> ID.
+                      </p>
+                    </div>
+                    {currentCompanyRole === 'owner' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingConnectedEmail(null);
+                          setConnectedEmailForm({
+                            label: '',
+                            email_address: '',
+                            unipile_account_ref_id: unipileAccounts[0]?.id || '',
+                            unipile_account_id: '',
+                          });
+                          setShowAddConnectedEmailModal(true);
+                        }}
+                        className="h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-auto"
+                      >
+                        <IconPlus className="w-3.5 h-3.5" />
+                        <span>Connect Email</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {loadingConnectedEmails ? (
+                <div className="py-8 text-center text-xs font-mono text-zinc-500 animate-pulse">
                   Loading connected emails...
                 </div>
               ) : connectedEmails.length === 0 ? (
-                <div className="p-10 rounded-2xl bg-zinc-900/30 border border-dashed border-zinc-800 text-center space-y-4 max-w-xl mx-auto">
-                  <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mx-auto text-indigo-400">
-                    <IconMailOpen className="w-6 h-6" />
+                <div className="p-8 rounded-xl bg-zinc-950/60 border border-dashed border-zinc-800 text-center space-y-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mx-auto text-emerald-400">
+                    <IconMailOpen className="w-5 h-5" />
                   </div>
                   <div>
                     <h3 className="text-sm font-semibold text-zinc-200">No Connected Emails Yet</h3>
                     <p className="text-xs text-zinc-400 mt-1 max-w-sm mx-auto">
                       {currentCompanyRole === 'owner'
-                        ? `Connect an email account for ${company.name} so you can select it directly when creating Email Campaigns.`
+                        ? `Connect an email mailbox for ${company.name} using its Unipile Account ID (acc_...).`
                         : `Only the company owner can connect email accounts for ${company.name}.`}
                     </p>
                   </div>
@@ -5672,10 +5927,11 @@ export default function DashboardPage() {
                           label: '',
                           email_address: '',
                           unipile_account_ref_id: unipileAccounts[0]?.id || '',
+                          unipile_account_id: '',
                         });
                         setShowAddConnectedEmailModal(true);
                       }}
-                      className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                      className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5"
                     >
                       <IconPlus className="w-3.5 h-3.5" />
                       <span>Connect First Email</span>
@@ -5687,7 +5943,7 @@ export default function DashboardPage() {
                   {connectedEmails.map((ce) => (
                     <div
                       key={ce.id}
-                      className="p-5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 hover:border-zinc-700/80 transition-all space-y-3"
+                      className="p-4 rounded-xl bg-zinc-950/70 border border-zinc-800/80 hover:border-zinc-700/80 transition-all space-y-3"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
@@ -5699,9 +5955,14 @@ export default function DashboardPage() {
                               ● {ce.status}
                             </span>
                           </div>
-                          <div className="text-xs font-mono text-indigo-300 mt-1 truncate">
+                          <div className="text-xs font-mono text-emerald-300 mt-0.5 truncate">
                             {ce.email_address}
                           </div>
+                          {ce.unipile_account_ref_id && (
+                            <div className="text-[10px] font-mono text-zinc-500 mt-0.5 truncate">
+                              Engine: {unipileAccounts.find((u) => u.id === ce.unipile_account_ref_id)?.account_name || 'Unipile'}
+                            </div>
+                          )}
                         </div>
 
                         {currentCompanyRole === 'owner' && (
@@ -5714,6 +5975,7 @@ export default function DashboardPage() {
                                   label: ce.label || '',
                                   email_address: ce.email_address,
                                   unipile_account_ref_id: ce.unipile_account_ref_id || unipileAccounts[0]?.id || '',
+                                  unipile_account_id: ce.unipile_account_id || '',
                                 });
                                 setShowAddConnectedEmailModal(true);
                               }}
@@ -5734,17 +5996,19 @@ export default function DashboardPage() {
                       </div>
 
                       <div className="grid grid-cols-2 gap-2.5 text-[11px] font-mono pt-2 border-t border-zinc-800/70">
-                        <div className="p-2 rounded bg-zinc-950/70 border border-zinc-800/70">
+                        <div className="p-2 rounded bg-zinc-900/70 border border-zinc-800/70">
                           <span className="text-[9px] text-zinc-500 uppercase block">Unipile Account ID</span>
                           <span className="text-zinc-200 truncate block mt-0.5">{ce.unipile_account_id}</span>
                         </div>
-                        <div className="p-2 rounded bg-zinc-950/70 border border-zinc-800/70">
+                        <div className="p-2 rounded bg-zinc-900/70 border border-zinc-800/70">
                           <span className="text-[9px] text-zinc-500 uppercase block">API Key</span>
                           <span className="text-zinc-200 truncate block mt-0.5">{ce.unipile_key_hint}</span>
                         </div>
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
                 </div>
               )}
 
@@ -5803,11 +6067,25 @@ export default function DashboardPage() {
                           >
                             {unipileAccounts.map((ua) => (
                               <option key={ua.id} value={ua.id}>
-                                {ua.account_name} ({ua.unipile_account_id})
+                                {ua.account_name} ({ua.unipile_dsn})
                               </option>
                             ))}
                           </select>
                         )}
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Unipile Account ID (for this email) *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="e.g. acc_01m8rhy9gefk3vb6nbmwxfybz5"
+                          value={connectedEmailForm.unipile_account_id}
+                          onChange={(e) => setConnectedEmailForm({ ...connectedEmailForm, unipile_account_id: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
+                        />
                       </div>
 
                       <div>
@@ -5922,7 +6200,7 @@ export default function DashboardPage() {
                         <p className="text-xs text-zinc-400 mt-0.5">
                           {editingUnipileAccount
                             ? `Update Unipile credentials for ${company?.name}.`
-                            : `Configure Unipile DSN, Account ID & API Key for ${company?.name}.`}
+                            : `Configure Unipile DSN & API Key for ${company?.name}.`}
                         </p>
                       </div>
                       <button
@@ -5962,20 +6240,6 @@ export default function DashboardPage() {
                           placeholder="https://api1.unipile.com:13111"
                           value={unipileAccountForm.unipile_dsn}
                           onChange={(e) => setUnipileAccountForm({ ...unipileAccountForm, unipile_dsn: e.target.value })}
-                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
-                          Unipile Account ID *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          placeholder="e.g. acc_123456"
-                          value={unipileAccountForm.unipile_account_id}
-                          onChange={(e) => setUnipileAccountForm({ ...unipileAccountForm, unipile_account_id: e.target.value })}
                           className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
                         />
                       </div>
@@ -6091,33 +6355,31 @@ export default function DashboardPage() {
               VIEW: UNIFIED INBOX / ALL INCOMING MAILS (TEAM-WIDE)
           ========================================================================= */}
           {currentSection === 'inbox' && (
-            <div className="space-y-6 max-w-6xl">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
-                <div className="flex-1 min-w-0 pr-4">
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
-                      Inbox &amp; Incoming Mails
-                    </h1>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/80">
-                      {companyMails.length} {companyMails.length === 1 ? 'Mail' : 'Mails'}
-                    </span>
-                  </div>
-                  <p className="text-xs text-zinc-400 mt-1 max-w-2xl leading-relaxed">
-                    View all incoming emails and AI-generated replies for {company ? company.name : 'your company'}.
-                  </p>
+            <div className="flex-1 flex flex-col min-h-0 w-full">
+              {/* Compact Full-Width Inbox Header */}
+              <div className="px-5 py-3 border-b border-zinc-800/80 bg-zinc-950 flex items-center justify-between gap-4 shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <h1 className="text-sm font-semibold tracking-tight text-zinc-100 truncate">
+                    {selectedInboxTeamId === 'all'
+                      ? 'Team Inbox — All Teams'
+                      : `Team Inbox — ${(canManageCompany ? companyTeams : myAssignedTeams).find((t) => t.id === selectedInboxTeamId)?.name || 'Team'}`}
+                  </h1>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/80 shrink-0">
+                    {companyMails.length} {companyMails.length === 1 ? 'Mail' : 'Mails'}
+                  </span>
                 </div>
 
                 {company && (
-                  <div className="flex items-center gap-2 self-start sm:self-auto">
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
                       disabled={syncingUnipileEmails}
                       onClick={handleSyncUnipileEmails}
-                      className="h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                      className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       {syncingUnipileEmails ? (
                         <>
-                          <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                          <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />
                           <span>Syncing Unipile...</span>
                         </>
                       ) : (
@@ -6130,7 +6392,7 @@ export default function DashboardPage() {
                     <button
                       type="button"
                       onClick={() => { if (token && company) loadMembersAndTeams(company.id, token); }}
-                      className="h-9 px-3.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                      className="h-8 px-3 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <IconRefresh className="w-3.5 h-3.5" />
                       <span>Refresh</span>
@@ -6139,75 +6401,52 @@ export default function DashboardPage() {
                 )}
               </div>
 
-              {/* Team Inbox Filter Pills */}
-              {((canManageCompany ? companyTeams : myAssignedTeams).length > 0) && (
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 mr-1">
-                    Team Inbox:
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedInboxTeamId('all')}
-                    className={`px-3 py-1 rounded-full text-xs font-mono border transition-colors cursor-pointer ${
-                      selectedInboxTeamId === 'all'
-                        ? 'bg-indigo-600/20 text-indigo-300 border-indigo-500/60'
-                        : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:border-zinc-700'
-                    }`}
-                  >
-                    All Team Inboxes
-                  </button>
-                  {(canManageCompany ? companyTeams : myAssignedTeams).map((team) => (
-                    <button
-                      key={team.id}
-                      type="button"
-                      onClick={() => setSelectedInboxTeamId(team.id)}
-                      className={`px-3 py-1 rounded-full text-xs font-mono border transition-colors cursor-pointer ${
-                        selectedInboxTeamId === team.id
-                          ? 'bg-indigo-600/20 text-indigo-300 border-indigo-500/60'
-                          : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:border-zinc-700'
-                      }`}
-                    >
-                      {team.name}
-                    </button>
-                  ))}
-                </div>
-              )}
-
               {loadingCompanyMails ? (
-                <div className="p-12 text-center text-xs font-mono text-zinc-500 animate-pulse">
+                <div className="flex-1 flex items-center justify-center text-xs font-mono text-zinc-500 animate-pulse">
                   Loading incoming emails...
                 </div>
               ) : companyMails.length === 0 ? (
-                <div className="p-10 rounded-2xl bg-zinc-900/30 border border-dashed border-zinc-800 text-center space-y-3 max-w-xl mx-auto">
-                  <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mx-auto text-indigo-400">
-                    <IconMailOpen className="w-6 h-6" />
+                <div className="flex-1 flex items-center justify-center p-6">
+                  <div className="p-10 rounded-2xl bg-zinc-900/30 border border-dashed border-zinc-800 text-center space-y-3 max-w-md w-full">
+                    <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mx-auto text-indigo-400">
+                      <IconMailOpen className="w-6 h-6" />
+                    </div>
+                    <h3 className="text-sm font-semibold text-zinc-200">No Incoming Mails Yet</h3>
+                    <p className="text-xs text-zinc-400">
+                      Click &ldquo;Sync from Unipile&rdquo; to pull recent emails or route incoming Unipile webhooks to your team inboxes.
+                    </p>
                   </div>
-                  <h3 className="text-sm font-semibold text-zinc-200">No Incoming Mails Yet</h3>
-                  <p className="text-xs text-zinc-400 max-w-sm mx-auto">
-                    Click &ldquo;Sync from Unipile&rdquo; to pull recent emails or route incoming Unipile webhooks to your team inboxes.
-                  </p>
                 </div>
               ) : (() => {
-                const visibleInboxTeams = canManageCompany ? companyTeams : myAssignedTeams;
                 const teamScopedMails = companyMails.filter(
                   (m) => selectedInboxTeamId === 'all' || m.team_id === selectedInboxTeamId
                 );
-                const needsReplyCount = teamScopedMails.filter((m) => m.reply_status !== 'replied').length;
-                const doneCount = teamScopedMails.filter((m) => m.reply_status === 'replied').length;
-                const breachedCount = teamScopedMails.filter((m) => getMailSlaStatus(m)?.overdue).length;
-                const atRiskCount = teamScopedMails.filter((m) => {
-                  const s = getMailSlaStatus(m);
-                  return s && !s.overdue;
-                }).length;
+
+                const isMailResolved = (m: CompanyMailItem) =>
+                  m.inbox_state === 'resolved' || m.reply_status === 'replied';
+                const isMailWaiting = (m: CompanyMailItem) =>
+                  !isMailResolved(m) && m.inbox_state === 'waiting';
+                const isMailAssigned = (m: CompanyMailItem) =>
+                  !isMailResolved(m) && !isMailWaiting(m) && Boolean(m.assigned_to);
+                const isMailUnassigned = (m: CompanyMailItem) =>
+                  !isMailResolved(m) && !isMailWaiting(m) && !m.assigned_to;
+
+                const unassignedCount = teamScopedMails.filter(isMailUnassigned).length;
+                const assignedCount = teamScopedMails.filter(isMailAssigned).length;
+                const waitingCount = teamScopedMails.filter(isMailWaiting).length;
+                const resolvedCount = teamScopedMails.filter(isMailResolved).length;
 
                 const filteredInboxMails = teamScopedMails.filter((m) => {
                   if (inboxStatusFilter === 'needs_reply' && m.reply_status === 'replied') return false;
                   if (inboxStatusFilter === 'done' && m.reply_status !== 'replied') return false;
                   if (inboxStatusFilter === 'breached' && !getMailSlaStatus(m)?.overdue) return false;
-                  if (inboxStatusFilter === 'at_risk') {
-                    const s = getMailSlaStatus(m);
-                    if (!s || s.overdue) return false;
-                  }
+                  if (inboxStatusFilter === 'at_risk' && !getMailSlaStatus(m)?.atRisk) return false;
+
+                  if (inboxBucketFilter === 'unassigned' && !isMailUnassigned(m)) return false;
+                  if (inboxBucketFilter === 'assigned' && !isMailAssigned(m)) return false;
+                  if (inboxBucketFilter === 'waiting' && !isMailWaiting(m)) return false;
+                  if (inboxBucketFilter === 'resolved' && !isMailResolved(m)) return false;
+
                   if (!mailSearchQuery.trim()) return true;
                   const q = mailSearchQuery.toLowerCase();
                   return (
@@ -6219,79 +6458,10 @@ export default function DashboardPage() {
                   );
                 });
 
-                const teamDotColors = ['bg-emerald-400', 'bg-indigo-400', 'bg-amber-400', 'bg-sky-400', 'bg-rose-400'];
-
                 return (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-[600px]">
-                  {/* Column 1: Inbox Views & Team Inboxes Rail */}
-                  <div className="lg:col-span-2 rounded-xl bg-zinc-900/50 border border-zinc-800/80 p-3 flex flex-col gap-4">
-                    <div className="space-y-1">
-                      <div className="px-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
-                        Inbox Views
-                      </div>
-                      {[
-                        { id: 'all', label: 'All Mails', count: teamScopedMails.length },
-                        { id: 'needs_reply', label: 'Needs reply', count: needsReplyCount },
-                        { id: 'at_risk', label: 'At-risk threads', count: atRiskCount },
-                        { id: 'breached', label: 'Breached', count: breachedCount },
-                        { id: 'done', label: 'Done', count: doneCount },
-                      ].map((v) => (
-                        <button
-                          key={v.id}
-                          type="button"
-                          onClick={() => setInboxStatusFilter(v.id as any)}
-                          className={`w-full px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition-colors cursor-pointer ${
-                            inboxStatusFilter === v.id
-                              ? 'bg-zinc-800 text-zinc-100 font-medium'
-                              : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-                          }`}
-                        >
-                          <span className="truncate">{v.label}</span>
-                          <span className="text-[10px] font-mono text-zinc-500">{v.count}</span>
-                        </button>
-                      ))}
-                    </div>
-
-                    {visibleInboxTeams.length > 0 && (
-                      <div className="space-y-1 pt-2 border-t border-zinc-800/80">
-                        <div className="px-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
-                          Team Inboxes
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedInboxTeamId('all')}
-                          className={`w-full px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-2 transition-colors cursor-pointer ${
-                            selectedInboxTeamId === 'all'
-                              ? 'bg-indigo-950/50 text-indigo-300 border border-indigo-800/60 font-medium'
-                              : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-                          }`}
-                        >
-                          <span className="w-2 h-2 rounded-full bg-zinc-400 shrink-0" />
-                          <span className="truncate">All Teams</span>
-                        </button>
-                        {visibleInboxTeams.map((team, idx) => (
-                          <button
-                            key={team.id}
-                            type="button"
-                            onClick={() => setSelectedInboxTeamId(team.id)}
-                            className={`w-full px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                              selectedInboxTeamId === team.id
-                                ? 'bg-indigo-950/50 text-indigo-300 border border-indigo-800/60 font-medium'
-                                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className={`w-2 h-2 rounded-full shrink-0 ${teamDotColors[idx % teamDotColors.length]}`} />
-                              <span className="truncate">{team.name}</span>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Column 2: Conversation List */}
-                  <div className="lg:col-span-4 rounded-xl bg-zinc-900/60 border border-zinc-800/80 flex flex-col overflow-hidden">
+                <div className="flex-1 flex flex-col lg:flex-row min-h-0 w-full overflow-hidden">
+                  {/* Left Pane: Conversation List */}
+                  <div className="w-full lg:w-[360px] xl:w-[400px] shrink-0 border-b lg:border-b-0 lg:border-r border-zinc-800/80 bg-zinc-900/30 flex flex-col min-h-0">
                     <div className="p-3 border-b border-zinc-800/80 space-y-2.5">
                       <input
                         type="text"
@@ -6302,19 +6472,21 @@ export default function DashboardPage() {
                       />
                       <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-mono">
                         {[
-                          { id: 'all', label: `All (${teamScopedMails.length})` },
-                          { id: 'needs_reply', label: `Needs reply (${needsReplyCount})` },
-                          { id: 'breached', label: `Breached (${breachedCount})` },
-                          { id: 'done', label: `Done (${doneCount})` },
+                          { id: 'unassigned', label: `Unassigned ${unassignedCount}` },
+                          { id: 'assigned', label: `Assigned ${assignedCount}` },
+                          { id: 'waiting', label: `Waiting ${waitingCount}` },
+                          { id: 'resolved', label: `Resolved ${resolvedCount}` },
                         ].map((tab) => (
                           <button
                             key={tab.id}
                             type="button"
-                            onClick={() => setInboxStatusFilter(tab.id as any)}
+                            onClick={() =>
+                              setInboxBucketFilter((prev) => (prev === tab.id ? 'all' : (tab.id as any)))
+                            }
                             className={`px-2 py-0.5 rounded-md border transition-colors cursor-pointer ${
-                              inboxStatusFilter === tab.id
-                                ? 'bg-zinc-800 text-zinc-100 border-zinc-700'
-                                : 'bg-zinc-950 text-zinc-500 border-zinc-800/80 hover:text-zinc-300'
+                              inboxBucketFilter === tab.id
+                                ? 'bg-zinc-800 text-zinc-100 border-zinc-600 font-semibold'
+                                : 'bg-zinc-950 text-zinc-400 border-zinc-800/80 hover:text-zinc-200'
                             }`}
                           >
                             {tab.label}
@@ -6322,7 +6494,7 @@ export default function DashboardPage() {
                         ))}
                       </div>
                     </div>
-                    <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/60 max-h-[560px]">
+                    <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/60 min-h-0">
                       {filteredInboxMails.length === 0 ? (
                         <div className="p-8 text-center text-xs font-mono text-zinc-500">
                           No emails match this filter.
@@ -6353,9 +6525,19 @@ export default function DashboardPage() {
                               {mail.snippet || mail.body}
                             </div>
                             <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                              {mail.tag && (
+                                <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-violet-950/60 text-violet-300 border border-violet-800/70">
+                                  🏷 {mail.tag}
+                                </span>
+                              )}
                               {mail.team_name && (
                                 <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700">
                                   {mail.team_name}
+                                </span>
+                              )}
+                              {mail.assigned_to_name && (
+                                <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-sky-950/60 text-sky-300 border border-sky-800/70">
+                                  👤 {mail.assigned_to_name}
                                 </span>
                               )}
                               {sla && (
@@ -6390,8 +6572,8 @@ export default function DashboardPage() {
                     </div>
                   </div>
 
-                  {/* Column 3: Mail Reader + Internal Notes / Comments */}
-                  <div className="lg:col-span-6 rounded-xl bg-zinc-900/60 border border-zinc-800/80 p-5 flex flex-col justify-between space-y-4">
+                  {/* Right Pane: Mail Reader + Internal Notes / Comments */}
+                  <div className="flex-1 min-w-0 bg-zinc-950/60 p-5 flex flex-col justify-between min-h-0 space-y-4">
                     {!selectedCompanyMail ? (
                       <div className="flex-1 flex items-center justify-center text-xs font-mono text-zinc-500">
                         Select an email on the left to read its full content and team notes.
@@ -6405,6 +6587,180 @@ export default function DashboardPage() {
                                 {selectedCompanyMail.subject}
                               </h2>
                               <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                                {/* Owner/Admin: Custom Assign Member Dropdown */}
+                                {canManageCompany ? (
+                                  <div className="relative">
+                                    <button
+                                      type="button"
+                                      disabled={assigningMail}
+                                      onClick={() => {
+                                        setAssignDropdownOpen((prev) => !prev);
+                                        setStateDropdownOpen(false);
+                                      }}
+                                      className="h-7 px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/80 text-[11px] font-medium text-zinc-200 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                                      title="Assign email to a team member"
+                                    >
+                                      {selectedCompanyMail.assigned_to_name ? (
+                                        <span className="w-4 h-4 rounded-full bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-[9px] font-semibold flex items-center justify-center shrink-0">
+                                          {selectedCompanyMail.assigned_to_name[0].toUpperCase()}
+                                        </span>
+                                      ) : (
+                                        <IconUsers className="w-3 h-3 text-zinc-400" />
+                                      )}
+                                      <span className="max-w-[110px] truncate">
+                                        {selectedCompanyMail.assigned_to_name || 'Assign'}
+                                      </span>
+                                      <IconChevronDown className="w-3 h-3 text-zinc-500" />
+                                    </button>
+
+                                    {assignDropdownOpen && (
+                                      <>
+                                        <div
+                                          className="fixed inset-0 z-40"
+                                          onClick={() => setAssignDropdownOpen(false)}
+                                        />
+                                        <div className="absolute right-0 mt-1.5 w-60 rounded-xl bg-zinc-950 border border-zinc-800 shadow-2xl z-50 p-1.5 space-y-0.5">
+                                          <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                                            Assign to Team Member
+                                          </div>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setAssignDropdownOpen(false);
+                                              handleAssignCompanyMail(selectedCompanyMail.id, { assigned_to: null });
+                                            }}
+                                            className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                                              !selectedCompanyMail.assigned_to
+                                                ? 'bg-zinc-800 text-white'
+                                                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
+                                            }`}
+                                          >
+                                            <span>Unassigned</span>
+                                            {!selectedCompanyMail.assigned_to && (
+                                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                            )}
+                                          </button>
+                                          <div className="max-h-52 overflow-y-auto space-y-0.5 pt-0.5 border-t border-zinc-800/70">
+                                            {(() => {
+                                              const teamMembersList = selectedCompanyMail.team_id
+                                                ? (companyTeams.find((t) => t.id === selectedCompanyMail.team_id)?.members || [])
+                                                : [];
+                                              const assignable = teamMembersList.length > 0 ? teamMembersList : companyMembers;
+                                              return assignable.map((m) => {
+                                                const displayName = m.name || m.email.split('@')[0];
+                                                const isSelected = selectedCompanyMail.assigned_to === m.id;
+                                                return (
+                                                  <button
+                                                    key={m.id}
+                                                    type="button"
+                                                    onClick={() => {
+                                                      setAssignDropdownOpen(false);
+                                                      handleAssignCompanyMail(selectedCompanyMail.id, { assigned_to: m.id });
+                                                    }}
+                                                    className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                                      isSelected
+                                                        ? 'bg-indigo-950/50 text-indigo-200 border border-indigo-800/60'
+                                                        : 'text-zinc-300 hover:bg-zinc-900'
+                                                    }`}
+                                                  >
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                      <span className="w-5 h-5 rounded-full bg-zinc-800 border border-zinc-700 text-[10px] font-semibold text-zinc-200 flex items-center justify-center shrink-0">
+                                                        {displayName[0].toUpperCase()}
+                                                      </span>
+                                                      <div className="min-w-0">
+                                                        <div className="font-medium truncate">{displayName}</div>
+                                                        <div className="text-[10px] font-mono text-zinc-500 truncate">{m.email}</div>
+                                                      </div>
+                                                    </div>
+                                                    <span className="text-[9px] font-mono uppercase px-1.5 py-0.2 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 shrink-0">
+                                                      {m.role}
+                                                    </span>
+                                                  </button>
+                                                );
+                                              });
+                                            })()}
+                                          </div>
+                                        </div>
+                                      </>
+                                    )}
+                                  </div>
+                                ) : selectedCompanyMail.assigned_to_name ? (
+                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-950/60 text-sky-300 border border-sky-800/70">
+                                    {selectedCompanyMail.assigned_to_name}
+                                  </span>
+                                ) : null}
+
+                                {/* Custom Conversation State Dropdown: Open / Waiting / Resolved */}
+                                {(() => {
+                                  const currentState =
+                                    selectedCompanyMail.inbox_state ||
+                                    (selectedCompanyMail.reply_status === 'replied' ? 'resolved' : 'open');
+                                  const stateMeta = {
+                                    open: { label: 'Open', dot: 'bg-indigo-400' },
+                                    waiting: { label: 'Waiting', dot: 'bg-amber-400' },
+                                    resolved: { label: 'Resolved', dot: 'bg-emerald-400' },
+                                  }[currentState];
+
+                                  return (
+                                    <div className="relative">
+                                      <button
+                                        type="button"
+                                        disabled={assigningMail}
+                                        onClick={() => {
+                                          setStateDropdownOpen((prev) => !prev);
+                                          setAssignDropdownOpen(false);
+                                        }}
+                                        className="h-7 px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/80 text-[11px] font-medium text-zinc-200 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                                        title="Update conversation state"
+                                      >
+                                        <span className={`w-1.5 h-1.5 rounded-full ${stateMeta.dot}`} />
+                                        <span>{stateMeta.label}</span>
+                                        <IconChevronDown className="w-3 h-3 text-zinc-500" />
+                                      </button>
+
+                                      {stateDropdownOpen && (
+                                        <>
+                                          <div
+                                            className="fixed inset-0 z-40"
+                                            onClick={() => setStateDropdownOpen(false)}
+                                          />
+                                          <div className="absolute right-0 mt-1.5 w-40 rounded-xl bg-zinc-950 border border-zinc-800 shadow-2xl z-50 p-1.5 space-y-0.5">
+                                            {(
+                                              [
+                                                { id: 'open', label: 'Open', dot: 'bg-indigo-400' },
+                                                { id: 'waiting', label: 'Waiting', dot: 'bg-amber-400' },
+                                                { id: 'resolved', label: 'Resolved', dot: 'bg-emerald-400' },
+                                              ] as const
+                                            ).map((opt) => (
+                                              <button
+                                                key={opt.id}
+                                                type="button"
+                                                onClick={() => {
+                                                  setStateDropdownOpen(false);
+                                                  handleAssignCompanyMail(selectedCompanyMail.id, { inbox_state: opt.id });
+                                                }}
+                                                className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                                                  currentState === opt.id
+                                                    ? 'bg-zinc-800 text-white font-medium'
+                                                    : 'text-zinc-300 hover:bg-zinc-900'
+                                                }`}
+                                              >
+                                                <div className="flex items-center gap-2">
+                                                  <span className={`w-1.5 h-1.5 rounded-full ${opt.dot}`} />
+                                                  <span>{opt.label}</span>
+                                                </div>
+                                                {currentState === opt.id && (
+                                                  <span className="text-[10px] text-emerald-400">✓</span>
+                                                )}
+                                              </button>
+                                            ))}
+                                          </div>
+                                        </>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
+
                                 {companyMailSource && !loadingCompanyMailDetail && (
                                   <span
                                     className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
@@ -6431,6 +6787,11 @@ export default function DashboardPage() {
                                 >
                                   ↻ Reload
                                 </button>
+                                {selectedCompanyMail.tag && (
+                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-violet-950/60 text-violet-300 border border-violet-800/70">
+                                    🏷 {selectedCompanyMail.tag}
+                                  </span>
+                                )}
                                 {formatReplyGoal(selectedCompanyMail.team_reply_goal_minutes) && (
                                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-950/50 text-amber-300 border border-amber-800/70">
                                     ⏱ SLA: {formatReplyGoal(selectedCompanyMail.team_reply_goal_minutes)}
@@ -6469,7 +6830,7 @@ export default function DashboardPage() {
                             </div>
                           </div>
 
-                          <div className="space-y-3 flex-1 overflow-y-auto max-h-[360px] pr-1">
+                          <div className="space-y-3 flex-1 overflow-y-auto min-h-0 pr-1">
                             {loadingCompanyMailDetail ? (
                               <div className="p-8 rounded-lg bg-zinc-950 border border-zinc-800/80 flex items-center justify-center gap-2 text-xs font-mono text-zinc-400">
                                 <div className="w-4 h-4 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
