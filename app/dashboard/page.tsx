@@ -1414,7 +1414,7 @@ export default function DashboardPage() {
       loadPolicies(chosen.id, authToken);
       loadChatbotKeys(authToken, chosen.id);
       loadMembersAndTeams(chosen.id, authToken);
-      if ((chosen.my_role || 'owner') === 'owner') {
+      if ((chosen.myRole || 'owner') === 'owner') {
         loadCronJobsData(chosen.id, authToken);
       } else {
         setCronJobs([]);
