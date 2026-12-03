@@ -122,6 +122,7 @@ export interface CompanyMailItem {
   team_name?: string | null;
   team_reply_goal_minutes?: number | null;
   notes_count?: number;
+  is_read?: boolean;
   message_id?: string | null;
   account_id?: string | null;
   from_email: string;
@@ -2146,5 +2147,235 @@ export async function sendTestNotificationApi(
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err.message || 'Failed to send test notification' };
+  }
+}
+
+// =========================================================================
+// OWNER AI CRON JOBS & SCHEDULER API CLIENT
+// =========================================================================
+
+export interface CronJobItem {
+  id: string;
+  company_id: string;
+  user_id: string;
+  name: string;
+  description?: string | null;
+  schedule_type: 'cron' | 'interval' | 'once';
+  cron_expression?: string | null;
+  interval_minutes?: number | null;
+  run_at?: string | null;
+  timezone: string;
+  action_type: 'email_report' | 'email_message' | 'user_notification';
+  target_type: 'owner' | 'member' | 'custom_email';
+  target_user_id?: string | null;
+  target_email?: string | null;
+  target_name?: string | null;
+  connected_email_id?: string | null;
+  subject?: string | null;
+  message_template?: string | null;
+  data_scope: 'all' | 'inbox' | 'campaigns' | 'teams' | 'none';
+  ai_enabled: boolean;
+  ai_model_id?: string | null;
+  ai_model_name?: string | null;
+  ai_provider?: string | null;
+  ai_prompt?: string | null;
+  status: 'active' | 'paused' | 'completed' | 'error';
+  last_run_at?: string | null;
+  next_run_at?: string | null;
+  last_status?: string | null;
+  last_error?: string | null;
+  run_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CronJobLogItem {
+  id: string;
+  cron_job_id: string;
+  company_id: string;
+  status: 'success' | 'failed';
+  action_type: string;
+  ai_used: boolean;
+  ai_model_used?: string | null;
+  recipient?: string | null;
+  output_preview?: string | null;
+  error_message?: string | null;
+  duration_ms?: number | null;
+  executed_at: string;
+}
+
+export async function fetchCronJobs(
+  companyId: string,
+  token: string
+): Promise<{ success: boolean; jobs?: CronJobItem[]; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/cron-jobs`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function createCronJob(
+  companyId: string,
+  token: string,
+  payload: Partial<CronJobItem>
+): Promise<{ success: boolean; message?: string; job?: CronJobItem; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/cron-jobs`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function updateCronJob(
+  companyId: string,
+  jobId: string,
+  token: string,
+  payload: Partial<CronJobItem>
+): Promise<{ success: boolean; message?: string; job?: CronJobItem; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/cron-jobs/${jobId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function deleteCronJob(
+  companyId: string,
+  jobId: string,
+  token: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/cron-jobs/${jobId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function runCronJobNow(
+  companyId: string,
+  jobId: string,
+  token: string
+): Promise<{
+  success: boolean;
+  recipient?: string;
+  aiUsed?: boolean;
+  aiModelUsed?: string;
+  outputPreview?: string;
+  durationMs?: number;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/cron-jobs/${jobId}/run`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function fetchCronJobLogs(
+  companyId: string,
+  jobId: string,
+  token: string
+): Promise<{ success: boolean; logs?: CronJobLogItem[]; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/cron-jobs/${jobId}/logs`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Connection error' };
+  }
+}
+
+export async function replyCompanyEmail(
+  companyId: string,
+  mailId: string,
+  token: string,
+  payload: {
+    to_email?: string;
+    cc?: string;
+    subject: string;
+    body: string;
+    files?: File[];
+  }
+): Promise<{
+  success: boolean;
+  message?: string;
+  reply_status?: string;
+  inbox_state?: string;
+  reply_text?: string;
+  attachments_count?: number;
+  error?: string;
+}> {
+  try {
+    const formData = new FormData();
+    if (payload.to_email) formData.append('to_email', payload.to_email);
+    if (payload.cc) formData.append('cc', payload.cc);
+    formData.append('subject', payload.subject);
+    formData.append('body', payload.body);
+    if (payload.files && payload.files.length > 0) {
+      payload.files.forEach((file) => {
+        formData.append('attachments', file);
+      });
+    }
+
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/emails/${mailId}/reply`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: formData,
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to send reply' };
+  }
+}
+
+export async function toggleCompanyEmailReadStatus(
+  companyId: string,
+  mailId: string,
+  isRead: boolean,
+  token: string
+): Promise<{ success: boolean; mail_id?: string; is_read?: boolean; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/emails/${mailId}/read`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ is_read: isRead }),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to update read status' };
   }
 }

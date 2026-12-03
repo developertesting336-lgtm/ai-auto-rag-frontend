@@ -129,10 +129,20 @@ import {
   fetchUserNotifications,
   markNotificationsAsRead,
   sendTestNotificationApi,
+  fetchCronJobs,
+  createCronJob,
+  updateCronJob,
+  deleteCronJob,
+  runCronJobNow,
+  fetchCronJobLogs,
+  replyCompanyEmail,
+  toggleCompanyEmailReadStatus,
   HealthOverviewData,
   ModelHealthItem,
   HealthLogItem,
   UserNotificationItem,
+  CronJobItem,
+  CronJobLogItem,
 } from '../../lib/api';
 
 import {
@@ -741,7 +751,26 @@ function IconLayers({ className = '' }: { className?: string }) {
   );
 }
 
-type NavSection = 'overview' | 'company' | 'members' | 'teams' | 'connected-emails' | 'inbox' | 'chatbot' | 'email' | 'models' | 'health' | 'apikeys' | 'billing' | 'settings';
+type NavSection = 'overview' | 'company' | 'members' | 'teams' | 'connected-emails' | 'inbox' | 'chatbot' | 'email' | 'cron-jobs' | 'models' | 'health' | 'apikeys' | 'billing' | 'settings';
+
+const VALID_NAV_SECTIONS: NavSection[] = [
+  'overview',
+  'company',
+  'members',
+  'teams',
+  'connected-emails',
+  'inbox',
+  'chatbot',
+  'email',
+  'cron-jobs',
+  'models',
+  'health',
+  'apikeys',
+  'billing',
+  'settings',
+];
+const DASHBOARD_ACTIVE_TAB_KEY = 'dashboard_active_tab';
+const DASHBOARD_INBOX_TEAM_KEY = 'dashboard_inbox_team_id';
 
 export default function DashboardPage() {
   const router = useRouter();
@@ -761,7 +790,18 @@ export default function DashboardPage() {
     dispatch(setReduxToken(next));
   };
   const [loading, setLoading] = useState(true);
-  const [currentSection, setCurrentSection] = useState<NavSection>('overview');
+  const [currentSection, setCurrentSectionState] = useState<NavSection>('overview');
+  const setCurrentSection = (val: React.SetStateAction<NavSection>) => {
+    setCurrentSectionState((prev) => {
+      const next = typeof val === 'function' ? val(prev) : val;
+      try {
+        localStorage.setItem(DASHBOARD_ACTIVE_TAB_KEY, next);
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const [health, setHealth] = useState<{ status: string; database?: any } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -837,8 +877,19 @@ export default function DashboardPage() {
   const [selectedCompanyMail, setSelectedCompanyMail] = useState<CompanyMailItem | null>(null);
   const [loadingCompanyMailDetail, setLoadingCompanyMailDetail] = useState(false);
   const [companyMailSource, setCompanyMailSource] = useState<'unipile_live' | 'redis_cache' | 'database' | null>(null);
-  const [selectedInboxTeamId, setSelectedInboxTeamId] = useState<string>('all');
-  const [inboxStatusFilter, setInboxStatusFilter] = useState<'all' | 'needs_reply' | 'at_risk' | 'breached' | 'done'>('all');
+  const [selectedInboxTeamId, setSelectedInboxTeamIdState] = useState<string>('all');
+  const setSelectedInboxTeamId = (val: React.SetStateAction<string>) => {
+    setSelectedInboxTeamIdState((prev) => {
+      const next = typeof val === 'function' ? val(prev) : val;
+      try {
+        localStorage.setItem(DASHBOARD_INBOX_TEAM_KEY, next);
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+  const [inboxStatusFilter, setInboxStatusFilter] = useState<'all' | 'unread' | 'needs_reply' | 'at_risk' | 'breached' | 'done'>('all');
   const [inboxBucketFilter, setInboxBucketFilter] = useState<'all' | 'unassigned' | 'assigned' | 'waiting' | 'resolved'>('all');
   const [assigningMail, setAssigningMail] = useState(false);
   const [assignDropdownOpen, setAssignDropdownOpen] = useState(false);
@@ -847,6 +898,14 @@ export default function DashboardPage() {
   const [noteComposerMode, setNoteComposerMode] = useState<'note' | 'comment' | null>(null);
   const [noteInput, setNoteInput] = useState('');
   const [savingMailNote, setSavingMailNote] = useState(false);
+  const [replyComposerOpen, setReplyComposerOpen] = useState(false);
+  const [replyToInput, setReplyToInput] = useState('');
+  const [replyCcInput, setReplyCcInput] = useState('');
+  const [replySubjectInput, setReplySubjectInput] = useState('');
+  const [replyBodyInput, setReplyBodyInput] = useState('');
+  const [replyAttachments, setReplyAttachments] = useState<File[]>([]);
+  const [sendingMailReply, setSendingMailReply] = useState(false);
+  const replyFileInputRef = useRef<HTMLInputElement | null>(null);
   const [syncingUnipileEmails, setSyncingUnipileEmails] = useState(false);
   const [mailSearchQuery, setMailSearchQuery] = useState('');
 
@@ -1004,6 +1063,42 @@ export default function DashboardPage() {
   const [loadingCampaignLogs, setLoadingCampaignLogs] = useState(false);
   const [showLogsModal, setShowLogsModal] = useState(false);
 
+  // Owner AI Cron Jobs & Scheduler state
+  const [cronJobs, setCronJobs] = useState<CronJobItem[]>([]);
+  const [loadingCronJobs, setLoadingCronJobs] = useState(false);
+  const [showCronJobModal, setShowCronJobModal] = useState(false);
+  const [editingCronJob, setEditingCronJob] = useState<CronJobItem | null>(null);
+  const [savingCronJob, setSavingCronJob] = useState(false);
+  const [runningCronJobId, setRunningCronJobId] = useState<string | null>(null);
+  const [cronJobToDelete, setCronJobToDelete] = useState<CronJobItem | null>(null);
+  const [deletingCronJob, setDeletingCronJob] = useState(false);
+  const [selectedCronJobForLogs, setSelectedCronJobForLogs] = useState<CronJobItem | null>(null);
+  const [cronJobLogs, setCronJobLogs] = useState<CronJobLogItem[]>([]);
+  const [loadingCronJobLogs, setLoadingCronJobLogs] = useState(false);
+  const [showCronLogsModal, setShowCronLogsModal] = useState(false);
+  const [cronJobForm, setCronJobForm] = useState({
+    name: '',
+    description: '',
+    schedule_type: 'cron' as 'cron' | 'interval' | 'once',
+    cron_expression: '0 9 * * *',
+    interval_minutes: 60,
+    run_at: '',
+    timezone: 'UTC',
+    action_type: 'email_report' as 'email_report' | 'email_message' | 'user_notification',
+    target_type: 'owner' as 'owner' | 'member' | 'custom_email',
+    target_user_id: '',
+    target_email: '',
+    target_name: '',
+    connected_email_id: '',
+    subject: '',
+    message_template: '',
+    data_scope: 'all' as 'all' | 'inbox' | 'campaigns' | 'teams' | 'none',
+    ai_enabled: true,
+    ai_model_id: '',
+    ai_prompt: '',
+    status: 'active' as 'active' | 'paused',
+  });
+
   // Email / Unipile state
   const [unipileSettings, setUnipileSettings] = useState<UnipileSettings | null>(null);
   const [unipileApiKey, setUnipileApiKey] = useState('');
@@ -1151,6 +1246,22 @@ export default function DashboardPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [passwordMessage, setPasswordMessage] = useState<{ text: string; error?: boolean } | null>(null);
+
+  // Restore active dashboard tab & inbox team selection from localStorage after mount (avoids SSR hydration mismatch & StrictMode overwrite)
+  useEffect(() => {
+    try {
+      const savedTab = localStorage.getItem(DASHBOARD_ACTIVE_TAB_KEY);
+      if (savedTab && VALID_NAV_SECTIONS.includes(savedTab as NavSection)) {
+        setCurrentSectionState(savedTab as NavSection);
+      }
+      const savedInboxTeam = localStorage.getItem(DASHBOARD_INBOX_TEAM_KEY);
+      if (savedInboxTeam) {
+        setSelectedInboxTeamIdState(savedInboxTeam);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const dashboardLoadedRef = useRef(false);
 
@@ -1303,12 +1414,18 @@ export default function DashboardPage() {
       loadPolicies(chosen.id, authToken);
       loadChatbotKeys(authToken, chosen.id);
       loadMembersAndTeams(chosen.id, authToken);
+      if ((chosen.my_role || 'owner') === 'owner') {
+        loadCronJobsData(chosen.id, authToken);
+      } else {
+        setCronJobs([]);
+      }
     } else {
       setCompaniesList([]);
       setCompany(null);
       setPolicies([]);
       setCompanyMembers([]);
       setCompanyTeams([]);
+      setCronJobs([]);
       setPineconeConfigured(Boolean(res.pineconeConfigured));
     }
   };
@@ -1728,16 +1845,39 @@ export default function DashboardPage() {
     setStateDropdownOpen(false);
     if (!token || !company) return;
 
+    // Optimistically mark email as read for the current team member (Gmail-style)
+    if (!mail.is_read) {
+      setCompanyMails((prev) =>
+        prev.map((m) => (m.id === mail.id ? { ...m, is_read: true } : m))
+      );
+      setSelectedCompanyMail((prev) => (prev && prev.id === mail.id ? { ...prev, is_read: true } : prev));
+    }
+
     setLoadingCompanyMailDetail(true);
     try {
       const res = await fetchCompanyEmailById(company.id, mail.id, token, forceRefresh);
       if (res.success && res.email) {
-        setSelectedCompanyMail(res.email);
+        setSelectedCompanyMail({ ...res.email, is_read: true });
         setCompanyMailSource(res.source || 'database');
         setSelectedMailNotes(res.notes || []);
       }
     } finally {
       setLoadingCompanyMailDetail(false);
+    }
+  };
+
+  const handleToggleMailRead = async (mail: CompanyMailItem) => {
+    if (!token || !company) return;
+    const nextRead = !mail.is_read;
+    setCompanyMails((prev) =>
+      prev.map((m) => (m.id === mail.id ? { ...m, is_read: nextRead } : m))
+    );
+    setSelectedCompanyMail((prev) => (prev && prev.id === mail.id ? { ...prev, is_read: nextRead } : prev));
+    const res = await toggleCompanyEmailReadStatus(company.id, mail.id, nextRead, token);
+    if (!res.success) {
+      toast.error(res.error || 'Failed to update read status.');
+    } else {
+      toast.success(nextRead ? 'Marked as read' : 'Marked as unread');
     }
   };
 
@@ -1834,6 +1974,57 @@ export default function DashboardPage() {
       }
     } finally {
       setSyncingUnipileEmails(false);
+    }
+  };
+
+  const handleOpenReplyComposer = () => {
+    if (!selectedCompanyMail) return;
+    if (replyComposerOpen) {
+      setReplyComposerOpen(false);
+      return;
+    }
+    setNoteComposerMode(null);
+    setReplyToInput(selectedCompanyMail.from_email || '');
+    setReplyCcInput('');
+    const subj = selectedCompanyMail.subject || '';
+    setReplySubjectInput(subj.toLowerCase().startsWith('re:') ? subj : `Re: ${subj}`);
+    setReplyBodyInput('');
+    setReplyAttachments([]);
+    setReplyComposerOpen(true);
+  };
+
+  const handleSendMailReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !company || !selectedCompanyMail || !replyBodyInput.trim()) return;
+    setSendingMailReply(true);
+    try {
+      const res = await replyCompanyEmail(company.id, selectedCompanyMail.id, token, {
+        to_email: replyToInput.trim() || selectedCompanyMail.from_email,
+        cc: replyCcInput.trim() || undefined,
+        subject: replySubjectInput.trim() || `Re: ${selectedCompanyMail.subject || ''}`,
+        body: replyBodyInput.trim(),
+        files: replyAttachments,
+      });
+      if (res.success) {
+        toast.success(res.message || 'Reply sent!');
+        const updatedFields = {
+          reply_status: res.reply_status || 'replied',
+          inbox_state: (res.inbox_state as any) || 'resolved',
+          ai_generated_reply: res.reply_text || replyBodyInput.trim(),
+        };
+        setSelectedCompanyMail((prev) => (prev ? { ...prev, ...updatedFields } : prev));
+        setCompanyMails((prev) =>
+          prev.map((m) => (m.id === selectedCompanyMail.id ? { ...m, ...updatedFields } : m))
+        );
+        setReplyComposerOpen(false);
+        setReplyBodyInput('');
+        setReplyCcInput('');
+        setReplyAttachments([]);
+      } else {
+        toast.error(res.error || 'Failed to send reply.');
+      }
+    } finally {
+      setSendingMailReply(false);
     }
   };
 
@@ -2509,6 +2700,233 @@ export default function DashboardPage() {
     setTimeout(() => setCopiedCampaignWebhookId(null), 3000);
   };
 
+  // =========================================================================
+  // OWNER AI CRON JOBS & SCHEDULER HANDLERS
+  // =========================================================================
+
+  const loadCronJobsData = async (companyId?: string, authToken?: string) => {
+    const cid = companyId || company?.id;
+    const tk = authToken || token;
+    if (!cid || !tk) return;
+    setLoadingCronJobs(true);
+    try {
+      const res = await fetchCronJobs(cid, tk);
+      if (res.success && res.jobs) {
+        setCronJobs(res.jobs);
+      }
+    } finally {
+      setLoadingCronJobs(false);
+    }
+  };
+
+  const openCreateCronModal = (preset?: 'daily_report' | 'member_message' | 'weekly_summary') => {
+    setEditingCronJob(null);
+    const defaultConnectedId = connectedEmails[0]?.id || '';
+    const defaultAiModelId = aiModels[0]?.id || '';
+
+    if (preset === 'daily_report') {
+      setCronJobForm({
+        name: 'Daily AI Inbox & Operations Report',
+        description: 'Sends an AI-generated summary of open emails, SLAs, and campaign stats to the owner.',
+        schedule_type: 'cron',
+        cron_expression: '0 9 * * *',
+        interval_minutes: 60,
+        run_at: '',
+        timezone: 'UTC',
+        action_type: 'email_report',
+        target_type: 'owner',
+        target_user_id: '',
+        target_email: user?.email || '',
+        target_name: user?.name || 'Owner',
+        connected_email_id: defaultConnectedId,
+        subject: 'Daily AI Workspace Report',
+        message_template: '',
+        data_scope: 'all',
+        ai_enabled: true,
+        ai_model_id: defaultAiModelId,
+        ai_prompt: 'Summarize today’s Team Inbox activity, highlight urgent unanswered emails or SLA risks, and give 3 quick action items for the owner.',
+        status: 'active',
+      });
+    } else if (preset === 'member_message') {
+      const firstMember = companyMembers.find((m) => m.role !== 'owner') || companyMembers[0];
+      setCronJobForm({
+        name: 'Scheduled Member Check-in Message',
+        description: 'Sends an AI-personalized scheduled email/reminder to a specific team member.',
+        schedule_type: 'cron',
+        cron_expression: '0 10 * * 1-5',
+        interval_minutes: 60,
+        run_at: '',
+        timezone: 'UTC',
+        action_type: 'email_message',
+        target_type: firstMember ? 'member' : 'custom_email',
+        target_user_id: firstMember?.id || '',
+        target_email: firstMember?.email || '',
+        target_name: firstMember?.name || '',
+        connected_email_id: defaultConnectedId,
+        subject: 'Daily Check-in & Priorities',
+        message_template: 'Please review any open tickets assigned to you and update their status before EOD.',
+        data_scope: 'inbox',
+        ai_enabled: true,
+        ai_model_id: defaultAiModelId,
+        ai_prompt: 'Write a friendly, concise morning check-in message referencing current open inbox count and encouraging timely replies.',
+        status: 'active',
+      });
+    } else {
+      setCronJobForm({
+        name: preset === 'weekly_summary' ? 'Weekly Executive AI Digest' : '',
+        description: preset === 'weekly_summary' ? 'Weekly rollup of campaigns, teams, and inbox performance.' : '',
+        schedule_type: 'cron',
+        cron_expression: preset === 'weekly_summary' ? '0 9 * * 1' : '0 9 * * *',
+        interval_minutes: 60,
+        run_at: '',
+        timezone: 'UTC',
+        action_type: 'email_report',
+        target_type: 'owner',
+        target_user_id: '',
+        target_email: user?.email || '',
+        target_name: user?.name || 'Owner',
+        connected_email_id: defaultConnectedId,
+        subject: preset === 'weekly_summary' ? 'Weekly Executive AI Digest' : '',
+        message_template: '',
+        data_scope: 'all',
+        ai_enabled: true,
+        ai_model_id: defaultAiModelId,
+        ai_prompt: 'Generate an executive summary of the workspace metrics, highlighting campaign performance and team workload.',
+        status: 'active',
+      });
+    }
+    setShowCronJobModal(true);
+  };
+
+  const openEditCronModal = (job: CronJobItem) => {
+    setEditingCronJob(job);
+    setCronJobForm({
+      name: job.name,
+      description: job.description || '',
+      schedule_type: job.schedule_type || 'cron',
+      cron_expression: job.cron_expression || '0 9 * * *',
+      interval_minutes: job.interval_minutes || 60,
+      run_at: job.run_at ? new Date(job.run_at).toISOString().slice(0, 16) : '',
+      timezone: job.timezone || 'UTC',
+      action_type: job.action_type || 'email_report',
+      target_type: job.target_type || 'owner',
+      target_user_id: job.target_user_id || '',
+      target_email: job.target_email || '',
+      target_name: job.target_name || '',
+      connected_email_id: job.connected_email_id || '',
+      subject: job.subject || '',
+      message_template: job.message_template || '',
+      data_scope: job.data_scope || 'all',
+      ai_enabled: Boolean(job.ai_enabled),
+      ai_model_id: job.ai_model_id || aiModels[0]?.id || '',
+      ai_prompt: job.ai_prompt || '',
+      status: job.status === 'paused' ? 'paused' : 'active',
+    });
+    setShowCronJobModal(true);
+  };
+
+  const handleSaveCronJob = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!company || !token) return;
+    setSavingCronJob(true);
+    try {
+      const payload = {
+        ...cronJobForm,
+        interval_minutes: cronJobForm.schedule_type === 'interval' ? Number(cronJobForm.interval_minutes) : null,
+        run_at: cronJobForm.schedule_type === 'once' && cronJobForm.run_at ? new Date(cronJobForm.run_at).toISOString() : null,
+        target_user_id: cronJobForm.target_type === 'member' ? cronJobForm.target_user_id || null : null,
+        connected_email_id: cronJobForm.connected_email_id || null,
+        ai_model_id: cronJobForm.ai_enabled ? (cronJobForm.ai_model_id || null) : null,
+      };
+      const res = editingCronJob
+        ? await updateCronJob(company.id, editingCronJob.id, token, payload)
+        : await createCronJob(company.id, token, payload);
+      if (res.success) {
+        toast.success(res.message || (editingCronJob ? 'Cron job updated!' : 'Cron job scheduled!'));
+        setShowCronJobModal(false);
+        await loadCronJobsData(company.id, token);
+      } else {
+        toast.error(res.error || 'Failed to save cron job.');
+      }
+    } finally {
+      setSavingCronJob(false);
+    }
+  };
+
+  const handleToggleCronJobStatus = async (job: CronJobItem) => {
+    if (!company || !token) return;
+    const nextStatus = job.status === 'active' ? 'paused' : 'active';
+    const res = await updateCronJob(company.id, job.id, token, { status: nextStatus });
+    if (res.success) {
+      toast.success(`"${job.name}" ${nextStatus === 'active' ? 'resumed' : 'paused'}.`);
+      await loadCronJobsData(company.id, token);
+    } else {
+      toast.error(res.error || 'Failed to update status.');
+    }
+  };
+
+  const handleToggleCronJobAi = async (job: CronJobItem) => {
+    if (!company || !token) return;
+    const nextAi = !job.ai_enabled;
+    const res = await updateCronJob(company.id, job.id, token, { ai_enabled: nextAi });
+    if (res.success) {
+      toast.success(`AI ${nextAi ? 'enabled' : 'disabled'} for "${job.name}".`);
+      await loadCronJobsData(company.id, token);
+    } else {
+      toast.error(res.error || 'Failed to toggle AI.');
+    }
+  };
+
+  const handleRunCronJobNow = async (job: CronJobItem) => {
+    if (!company || !token) return;
+    setRunningCronJobId(job.id);
+    try {
+      const res = await runCronJobNow(company.id, job.id, token);
+      if (res.success) {
+        toast.success(`Executed "${job.name}" -> ${res.recipient} (${res.durationMs}ms)${res.aiUsed ? ` [${res.aiModelUsed}]` : ''}`);
+      } else {
+        toast.error(res.error || `Execution failed for "${job.name}".`);
+      }
+      await loadCronJobsData(company.id, token);
+    } finally {
+      setRunningCronJobId(null);
+    }
+  };
+
+  const handleDeleteCronJob = async () => {
+    if (!company || !token || !cronJobToDelete) return;
+    setDeletingCronJob(true);
+    try {
+      const res = await deleteCronJob(company.id, cronJobToDelete.id, token);
+      if (res.success) {
+        toast.success(res.message || 'Cron job deleted.');
+        setCronJobToDelete(null);
+        await loadCronJobsData(company.id, token);
+      } else {
+        toast.error(res.error || 'Failed to delete cron job.');
+      }
+    } finally {
+      setDeletingCronJob(false);
+    }
+  };
+
+  const handleViewCronLogs = async (job: CronJobItem) => {
+    if (!company || !token) return;
+    setSelectedCronJobForLogs(job);
+    setShowCronLogsModal(true);
+    setLoadingCronJobLogs(true);
+    try {
+      const res = await fetchCronJobLogs(company.id, job.id, token);
+      if (res.success && res.logs) {
+        setCronJobLogs(res.logs);
+      } else {
+        setCronJobLogs([]);
+      }
+    } finally {
+      setLoadingCronJobLogs(false);
+    }
+  };
+
   const loadApiKeys = async (authToken: string) => {
     const res = await fetchApiKeys(authToken);
     if (res.success && res.data) {
@@ -3094,9 +3512,9 @@ export default function DashboardPage() {
         className={`fixed inset-y-0 left-0 z-50 w-60 bg-zinc-900/90 backdrop-blur-xl border-r border-zinc-800/80 flex flex-col justify-between transition-transform duration-200 lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
       >
-        <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
+        <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
           {/* Brand header */}
-          <div className="h-14 px-4 flex items-center justify-between border-b border-zinc-800/80">
+          <div className="h-14 px-4 flex items-center justify-between border-b border-zinc-800/80 shrink-0">
             <Link href="/" className="flex items-center gap-2 group">
               <div className="w-6 h-6 rounded-md bg-white text-zinc-950 flex items-center justify-center font-bold text-xs tracking-tighter shrink-0">
                 AF
@@ -3127,7 +3545,7 @@ export default function DashboardPage() {
           )}
 
           {/* Navigation Links - Strict compact row heights */}
-          <nav className={`px-2 space-y-1 ${currentCompanyRole === 'employee' ? 'pt-2' : ''}`}>
+          <nav className={`flex-1 min-h-0 overflow-y-auto px-2 pb-4 space-y-1 ${currentCompanyRole === 'employee' ? 'pt-2' : ''}`}>
             {currentCompanyRole !== 'employee' && (
               <>
                 <button
@@ -3289,6 +3707,34 @@ export default function DashboardPage() {
                   </div>
                 </button>
 
+                {currentCompanyRole === 'owner' && (
+                  <button
+                    onClick={() => {
+                      setCurrentSection('cron-jobs');
+                      setSidebarOpen(false);
+                    }}
+                    className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'cron-jobs'
+                        ? 'bg-zinc-800 text-white shadow-xs'
+                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                      }`}
+                  >
+                    <div className="flex items-center gap-2.5 truncate">
+                      <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                        <IconActivity className={currentSection === 'cron-jobs' ? 'text-indigo-400' : 'text-zinc-400'} />
+                      </div>
+                      <span className="truncate">Cron Jobs & AI</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                      {cronJobs.length > 0 && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700/60">
+                          {cronJobs.length}
+                        </span>
+                      )}
+                      {cronJobs.some((j) => j.status === 'active') && <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />}
+                    </div>
+                  </button>
+                )}
+
                 <div className="pt-3 pb-1 px-2">
                   <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">
                     Developer
@@ -3393,6 +3839,7 @@ export default function DashboardPage() {
                   </div>
                   {[
                     { id: 'all', label: 'All Mails', count: companyMails.length },
+                    { id: 'unread', label: 'Unread', count: companyMails.filter((m) => !m.is_read).length },
                     { id: 'needs_reply', label: 'Needs reply', count: companyMails.filter((m) => m.reply_status !== 'replied').length },
                     {
                       id: 'at_risk',
@@ -3418,8 +3865,18 @@ export default function DashboardPage() {
                           : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
                       }`}
                     >
-                      <span className="truncate">{v.label}</span>
-                      <span className="text-[10px] font-mono text-zinc-500">{v.count}</span>
+                      <span className={`truncate ${v.id === 'unread' && v.count > 0 ? 'font-semibold text-indigo-300' : ''}`}>
+                        {v.label}
+                      </span>
+                      <span
+                        className={`text-[10px] font-mono ${
+                          v.id === 'unread' && v.count > 0
+                            ? 'px-1.5 py-0.2 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 font-semibold'
+                            : 'text-zinc-500'
+                        }`}
+                      >
+                        {v.count}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -3431,6 +3888,7 @@ export default function DashboardPage() {
                     </div>
                     {(canManageCompany ? companyTeams : myAssignedTeams).map((team, idx) => {
                       const dotColors = ['bg-emerald-400', 'bg-indigo-400', 'bg-amber-400', 'bg-sky-400', 'bg-rose-400'];
+                      const teamUnreadCount = companyMails.filter((m) => m.team_id === team.id && !m.is_read).length;
                       return (
                         <button
                           key={team.id}
@@ -3448,8 +3906,15 @@ export default function DashboardPage() {
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <span className={`w-2 h-2 rounded-full shrink-0 ${dotColors[idx % dotColors.length]}`} />
-                            <span className="truncate">{team.name}</span>
+                            <span className={`truncate ${teamUnreadCount > 0 ? 'font-semibold text-zinc-100' : ''}`}>
+                              {team.name}
+                            </span>
                           </div>
+                          {teamUnreadCount > 0 && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 shrink-0">
+                              {teamUnreadCount}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -3503,7 +3968,7 @@ export default function DashboardPage() {
       {/* =========================================================================
           MAIN APPLICATION SHELL
       ========================================================================= */}
-      <div className="flex-1 lg:pl-60 flex flex-col min-h-screen">
+      <div className={`flex-1 lg:pl-60 flex flex-col ${currentSection === 'inbox' ? 'h-screen overflow-hidden' : 'min-h-screen'}`}>
         {/* Sleek Top Bar */}
         <header className="h-14 bg-zinc-950/80 backdrop-blur-md border-b border-zinc-800/80 px-4 sm:px-8 flex items-center justify-between sticky top-0 z-30">
           <div className="flex items-center gap-3">
@@ -3696,7 +4161,7 @@ export default function DashboardPage() {
         <main
           className={
             currentSection === 'inbox'
-              ? 'flex-1 flex flex-col min-w-0 h-[calc(100vh-3.5rem)] overflow-hidden'
+              ? 'flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden'
               : 'flex-1 p-6 sm:p-8 max-w-6xl w-full mx-auto space-y-8'
           }
         >
@@ -6561,24 +7026,6 @@ export default function DashboardPage() {
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      disabled={syncingUnipileEmails}
-                      onClick={handleSyncUnipileEmails}
-                      className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      {syncingUnipileEmails ? (
-                        <>
-                          <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                          <span>Syncing Unipile...</span>
-                        </>
-                      ) : (
-                        <>
-                          <IconMailOpen className="w-3.5 h-3.5" />
-                          <span>Sync from Unipile</span>
-                        </>
-                      )}
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => { if (token && company) loadMembersAndTeams(company.id, token); }}
                       className="h-8 px-3 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                     >
@@ -6625,6 +7072,7 @@ export default function DashboardPage() {
                 const resolvedCount = teamScopedMails.filter(isMailResolved).length;
 
                 const filteredInboxMails = teamScopedMails.filter((m) => {
+                  if (inboxStatusFilter === 'unread' && m.is_read) return false;
                   if (inboxStatusFilter === 'needs_reply' && m.reply_status === 'replied') return false;
                   if (inboxStatusFilter === 'done' && m.reply_status !== 'replied') return false;
                   if (inboxStatusFilter === 'breached' && !getMailSlaStatus(m)?.overdue) return false;
@@ -6649,7 +7097,7 @@ export default function DashboardPage() {
                 return (
                 <div className="flex-1 flex flex-col lg:flex-row min-h-0 w-full overflow-hidden">
                   {/* Left Pane: Conversation List */}
-                  <div className="w-full lg:w-[360px] xl:w-[400px] shrink-0 border-b lg:border-b-0 lg:border-r border-zinc-800/80 bg-zinc-900/30 flex flex-col min-h-0">
+                  <div className="w-full lg:w-[360px] xl:w-[400px] max-h-[38vh] lg:max-h-none shrink-0 border-b lg:border-b-0 lg:border-r border-zinc-800/80 bg-zinc-900/30 flex flex-col min-h-0">
                     <div className="p-3 border-b border-zinc-800/80 space-y-2.5">
                       <input
                         type="text"
@@ -6689,6 +7137,7 @@ export default function DashboardPage() {
                         </div>
                       ) : filteredInboxMails.map((mail) => {
                         const sla = getMailSlaStatus(mail);
+                        const isUnread = !mail.is_read;
                         return (
                           <button
                             key={mail.id}
@@ -6696,19 +7145,43 @@ export default function DashboardPage() {
                             onClick={() => handleOpenCompanyMail(mail)}
                             className={`w-full text-left p-3.5 transition-colors cursor-pointer space-y-1.5 ${
                               selectedCompanyMail?.id === mail.id
-                                ? 'bg-indigo-950/30 border-l-2 border-indigo-500'
-                                : 'hover:bg-zinc-900/90'
+                                ? 'bg-indigo-950/35 border-l-2 border-indigo-500'
+                                : isUnread
+                                ? 'bg-zinc-900/75 hover:bg-zinc-900'
+                                : 'bg-transparent hover:bg-zinc-900/50 opacity-85'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-semibold text-zinc-100 truncate">
-                                {mail.from_name || mail.from_email || 'Unknown Sender'}
-                              </span>
-                              <span className="text-[10px] font-mono text-zinc-500 shrink-0">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                {isUnread && (
+                                  <span
+                                    className="w-2 h-2 rounded-full bg-indigo-400 shrink-0"
+                                    title="Unread"
+                                  />
+                                )}
+                                <span
+                                  className={`text-xs truncate ${
+                                    isUnread ? 'font-bold text-white' : 'font-normal text-zinc-400'
+                                  }`}
+                                >
+                                  {mail.from_name || mail.from_email || 'Unknown Sender'}
+                                </span>
+                              </div>
+                              <span
+                                className={`text-[10px] font-mono shrink-0 ${
+                                  isUnread ? 'text-indigo-300 font-semibold' : 'text-zinc-500'
+                                }`}
+                              >
                                 {new Date(mail.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                               </span>
                             </div>
-                            <div className="text-xs font-medium text-zinc-200 truncate">{mail.subject}</div>
+                            <div
+                              className={`text-xs truncate ${
+                                isUnread ? 'font-bold text-zinc-100' : 'font-normal text-zinc-300'
+                              }`}
+                            >
+                              {mail.subject}
+                            </div>
                             <div className="text-[11px] text-zinc-500 truncate">
                               {mail.snippet || mail.body}
                             </div>
@@ -6975,6 +7448,14 @@ export default function DashboardPage() {
                                 >
                                   ↻ Reload
                                 </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleMailRead(selectedCompanyMail)}
+                                  className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 transition-colors cursor-pointer"
+                                  title={selectedCompanyMail.is_read ? 'Mark as unread for you' : 'Mark as read for you'}
+                                >
+                                  {selectedCompanyMail.is_read ? '● Mark Unread' : '✓ Mark Read'}
+                                </button>
                                 {selectedCompanyMail.tag && (
                                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-violet-950/60 text-violet-300 border border-violet-800/70">
                                     🏷 {selectedCompanyMail.tag}
@@ -7091,8 +7572,129 @@ export default function DashboardPage() {
                           </div>
                         </div>
 
-                        {/* Bottom Action Bar: Attach Note / Comment */}
-                        <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+                        {/* Bottom Action Bar: Reply / Attach Note / Comment */}
+                        <div className="pt-3 border-t border-zinc-800/80 space-y-2.5 shrink-0">
+                          {replyComposerOpen && (
+                            <form onSubmit={handleSendMailReply} className="p-3.5 rounded-xl bg-zinc-900/80 border border-indigo-800/60 space-y-2.5 text-xs">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-mono uppercase tracking-wider text-indigo-300 font-semibold">
+                                  Reply to Email
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setReplyComposerOpen(false)}
+                                  className="text-zinc-500 hover:text-zinc-200 text-xs cursor-pointer"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <input
+                                  type="email"
+                                  required
+                                  value={replyToInput}
+                                  onChange={(e) => setReplyToInput(e.target.value)}
+                                  placeholder="To email..."
+                                  className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+                                />
+                                <input
+                                  type="text"
+                                  value={replyCcInput}
+                                  onChange={(e) => setReplyCcInput(e.target.value)}
+                                  placeholder="CC (optional, comma-separated)"
+                                  className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+                                />
+                              </div>
+                              <input
+                                type="text"
+                                required
+                                value={replySubjectInput}
+                                onChange={(e) => setReplySubjectInput(e.target.value)}
+                                placeholder="Subject..."
+                                className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+                              />
+                              <textarea
+                                rows={4}
+                                required
+                                placeholder="Write your reply..."
+                                value={replyBodyInput}
+                                onChange={(e) => setReplyBodyInput(e.target.value)}
+                                className="w-full p-2.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+                              />
+
+                              {/* Attachments list */}
+                              {replyAttachments.length > 0 && (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {replyAttachments.map((file, idx) => (
+                                    <span
+                                      key={`${file.name}-${idx}`}
+                                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-950 border border-zinc-700 text-[11px] font-mono text-zinc-200"
+                                    >
+                                      <span className="truncate max-w-[180px]">📎 {file.name}</span>
+                                      <span className="text-zinc-500">
+                                        ({Math.max(1, Math.round(file.size / 1024))} KB)
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setReplyAttachments((prev) => prev.filter((_, i) => i !== idx))
+                                        }
+                                        className="text-zinc-400 hover:text-rose-400 cursor-pointer"
+                                      >
+                                        ✕
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                              <div className="flex items-center justify-between gap-2 pt-1">
+                                <div>
+                                  <input
+                                    ref={replyFileInputRef}
+                                    type="file"
+                                    multiple
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      const picked = Array.from(e.target.files || []);
+                                      if (picked.length > 0) {
+                                        setReplyAttachments((prev) => [...prev, ...picked]);
+                                      }
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => replyFileInputRef.current?.click()}
+                                    className="px-3 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                                  >
+                                    <span>📎 Attach Files</span>
+                                  </button>
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReplyComposerOpen(false);
+                                      setReplyAttachments([]);
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-zinc-400 text-xs cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="submit"
+                                    disabled={sendingMailReply || !replyBodyInput.trim()}
+                                    className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs disabled:opacity-50 cursor-pointer inline-flex items-center gap-1.5"
+                                  >
+                                    {sendingMailReply ? 'Sending...' : 'Send Reply'}
+                                  </button>
+                                </div>
+                              </div>
+                            </form>
+                          )}
+
                           {noteComposerMode && (
                             <form onSubmit={handleAddMailNote} className="space-y-2">
                               <textarea
@@ -7136,7 +7738,21 @@ export default function DashboardPage() {
                           <div className="flex items-center gap-2 flex-wrap">
                             <button
                               type="button"
-                              onClick={() => setNoteComposerMode(noteComposerMode === 'note' ? null : 'note')}
+                              onClick={handleOpenReplyComposer}
+                              className={`px-3.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                                replyComposerOpen
+                                  ? 'bg-indigo-600 text-white border-indigo-500'
+                                  : 'bg-indigo-600/90 hover:bg-indigo-500 text-white border-indigo-500/80'
+                              }`}
+                            >
+                              ↩ Reply
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReplyComposerOpen(false);
+                                setNoteComposerMode(noteComposerMode === 'note' ? null : 'note');
+                              }}
                               className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
                                 noteComposerMode === 'note'
                                   ? 'bg-amber-950/60 text-amber-200 border-amber-700'
@@ -7147,7 +7763,10 @@ export default function DashboardPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => setNoteComposerMode(noteComposerMode === 'comment' ? null : 'comment')}
+                              onClick={() => {
+                                setReplyComposerOpen(false);
+                                setNoteComposerMode(noteComposerMode === 'comment' ? null : 'comment');
+                              }}
                               className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
                                 noteComposerMode === 'comment'
                                   ? 'bg-indigo-950/60 text-indigo-200 border-indigo-700'
@@ -10395,6 +11014,686 @@ export default function DashboardPage() {
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* =========================================================================
+              VIEW: OWNER AI CRON JOBS & SCHEDULER
+             ========================================================================= */}
+          {currentSection === 'cron-jobs' && currentCompanyRole === 'owner' && (
+            <div className="space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800/80">
+                <div>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h1 className="text-lg font-semibold text-zinc-100">Cron Jobs & AI Scheduler</h1>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/70">
+                      OWNER ONLY
+                    </span>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-300 border border-emerald-800/70">
+                      AI ENABLED
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    Schedule automated emails, member reminders, and AI-generated workspace reports for {company?.name || 'your company'}.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => loadCronJobsData()}
+                    disabled={loadingCronJobs}
+                    className="px-3 py-2 rounded-lg border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <IconRefresh className={`w-3.5 h-3.5 ${loadingCronJobs ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCreateCronModal()}
+                    className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <IconPlus className="w-3.5 h-3.5" />
+                    <span>Schedule Cron Job</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Quick Start Presets */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <button
+                  type="button"
+                  onClick={() => openCreateCronModal('daily_report')}
+                  className="p-4 rounded-xl bg-zinc-900/50 border border-zinc-800/80 hover:border-indigo-500/50 text-left transition-all cursor-pointer group"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-100 group-hover:text-indigo-300 transition-colors">
+                      Daily AI Inbox Report
+                    </span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-950/60 text-indigo-300 border border-indigo-800/60">
+                      0 9 * * *
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 mt-1.5">
+                    AI summarizes open mails, SLA risks, and priorities and emails you every morning.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openCreateCronModal('member_message')}
+                  className="p-4 rounded-xl bg-zinc-900/50 border border-zinc-800/80 hover:border-indigo-500/50 text-left transition-all cursor-pointer group"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-100 group-hover:text-indigo-300 transition-colors">
+                      Scheduled Member Message
+                    </span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-800/60">
+                      Weekdays 10AM
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 mt-1.5">
+                    Send an AI-crafted check-in email or notification to any team member on a schedule.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openCreateCronModal('weekly_summary')}
+                  className="p-4 rounded-xl bg-zinc-900/50 border border-zinc-800/80 hover:border-indigo-500/50 text-left transition-all cursor-pointer group"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-100 group-hover:text-indigo-300 transition-colors">
+                      Weekly Executive Digest
+                    </span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700">
+                      0 9 * * 1
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 mt-1.5">
+                    Every Monday, get an AI rollup of campaigns, teams, and inbox throughput.
+                  </p>
+                </button>
+              </div>
+
+              {/* Cron Jobs List */}
+              {loadingCronJobs ? (
+                <div className="p-12 text-center text-xs font-mono text-zinc-500 animate-pulse">
+                  Loading scheduled cron jobs...
+                </div>
+              ) : cronJobs.length === 0 ? (
+                <div className="p-10 rounded-2xl bg-zinc-900/30 border border-dashed border-zinc-800 text-center space-y-4 max-w-xl mx-auto">
+                  <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mx-auto text-indigo-400">
+                    <IconActivity className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-semibold text-zinc-200">No Cron Jobs Scheduled Yet</h3>
+                    <p className="text-xs text-zinc-400 mt-1 max-w-sm mx-auto">
+                      Schedule your first AI-powered cron job to email reports to yourself, send scheduled messages to team members, or trigger workspace notifications.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openCreateCronModal('daily_report')}
+                    className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <IconPlus className="w-3.5 h-3.5" />
+                    <span>Create Your First AI Cron Job</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {cronJobs.map((job) => (
+                    <div
+                      key={job.id}
+                      className="p-5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 hover:border-zinc-700/80 transition-all space-y-3"
+                    >
+                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div className="space-y-1.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold text-zinc-100 text-sm">{job.name}</span>
+                            <span
+                              className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                                job.status === 'active'
+                                  ? 'bg-emerald-950/60 text-emerald-400 border-emerald-800/70'
+                                  : job.status === 'completed'
+                                  ? 'bg-sky-950/60 text-sky-300 border-sky-800/70'
+                                  : 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                              }`}
+                            >
+                              {job.status === 'active' ? '● Active' : job.status === 'completed' ? '✓ Completed' : '○ Paused'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCronJobAi(job)}
+                              title="Click to toggle AI for this cron job"
+                              className={`text-[10px] font-mono px-2 py-0.5 rounded-full border transition-colors cursor-pointer ${
+                                job.ai_enabled
+                                  ? 'bg-indigo-950/70 text-indigo-300 border-indigo-700/70 hover:bg-indigo-900/70'
+                                  : 'bg-zinc-950 text-zinc-500 border-zinc-800 hover:text-zinc-300'
+                              }`}
+                            >
+                              {job.ai_enabled ? `🤖 AI Enabled (${job.ai_model_name || 'Auto'})` : '🤖 AI Off'}
+                            </button>
+                            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300">
+                              {job.action_type === 'email_report'
+                                ? '📊 Email Report'
+                                : job.action_type === 'email_message'
+                                ? '✉️ Email User'
+                                : '🔔 In-App Notification'}
+                            </span>
+                            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-amber-300">
+                              {job.schedule_type === 'cron'
+                                ? `cron: ${job.cron_expression}`
+                                : job.schedule_type === 'interval'
+                                ? `every ${job.interval_minutes}m`
+                                : `once: ${job.run_at ? new Date(job.run_at).toLocaleString() : 'N/A'}`}
+                            </span>
+                          </div>
+                          {job.description && <p className="text-xs text-zinc-400">{job.description}</p>}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleRunCronJobNow(job)}
+                            disabled={runningCronJobId === job.id}
+                            className="px-2.5 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-medium transition-colors cursor-pointer"
+                          >
+                            {runningCronJobId === job.id ? 'Running...' : '▶ Run Now'}
+                          </button>
+                          {job.status !== 'completed' && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCronJobStatus(job)}
+                              className="px-2.5 py-1.5 rounded-md border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs transition-colors cursor-pointer"
+                            >
+                              {job.status === 'active' ? 'Pause' : 'Resume'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleViewCronLogs(job)}
+                            className="px-2.5 py-1.5 rounded-md border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs transition-colors cursor-pointer"
+                          >
+                            Logs ({job.run_count || 0})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditCronModal(job)}
+                            className="px-2.5 py-1.5 rounded-md border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs transition-colors cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCronJobToDelete(job)}
+                            className="px-2.5 py-1.5 rounded-md border border-rose-900/60 bg-rose-950/30 hover:bg-rose-950/60 text-rose-300 text-xs transition-colors cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-zinc-800/70 text-[11px] font-mono">
+                        <div>
+                          <span className="text-zinc-500 block uppercase text-[10px]">Target Recipient</span>
+                          <span className="text-zinc-200 truncate block">
+                            {job.target_type === 'owner'
+                              ? `Owner (${job.target_email || user?.email})`
+                              : job.target_name || job.target_email || 'Member'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-zinc-500 block uppercase text-[10px]">Data Scope</span>
+                          <span className="text-zinc-300 uppercase">{job.data_scope}</span>
+                        </div>
+                        <div>
+                          <span className="text-zinc-500 block uppercase text-[10px]">Next Run</span>
+                          <span className="text-zinc-300">
+                            {job.next_run_at ? new Date(job.next_run_at).toLocaleString() : '—'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-zinc-500 block uppercase text-[10px]">Last Run</span>
+                          <span className={job.last_status === 'failed' ? 'text-rose-400' : 'text-zinc-300'}>
+                            {job.last_run_at
+                              ? `${new Date(job.last_run_at).toLocaleString()} (${job.last_status || 'ok'})`
+                              : 'Never'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {job.last_error && (
+                        <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-900/70 text-xs font-mono text-rose-300">
+                          Last Error: {job.last_error}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Create / Edit Cron Job Modal */}
+              {showCronJobModal && (
+                <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+                  <div className="w-full max-w-2xl rounded-2xl bg-zinc-950 border border-zinc-800 shadow-2xl p-6 space-y-4 my-8 max-h-[90vh] overflow-y-auto">
+                    <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+                      <div>
+                        <h2 className="text-base font-semibold text-zinc-100">
+                          {editingCronJob ? 'Edit Cron Job' : 'Schedule New AI Cron Job'}
+                        </h2>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          Configure automated reports, scheduled user messages, and AI prompt generation.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowCronJobModal(false)}
+                        className="text-zinc-400 hover:text-zinc-100 text-sm px-2 py-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleSaveCronJob} className="space-y-4 text-xs">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">Job Name *</label>
+                          <input
+                            type="text"
+                            required
+                            value={cronJobForm.name}
+                            onChange={(e) => setCronJobForm({ ...cronJobForm, name: e.target.value })}
+                            placeholder="e.g. Daily AI Operations Report"
+                            className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">Action Type *</label>
+                          <select
+                            value={cronJobForm.action_type}
+                            onChange={(e) => setCronJobForm({ ...cronJobForm, action_type: e.target.value as any })}
+                            className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                          >
+                            <option value="email_report">Email Data / Report (via Unipile)</option>
+                            <option value="email_message">Send Scheduled Email to User</option>
+                            <option value="user_notification">Send In-App / Push Notification</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">Recipient Type</label>
+                          <select
+                            value={cronJobForm.target_type}
+                            onChange={(e) => {
+                              const nextType = e.target.value as 'owner' | 'member' | 'custom_email';
+                              setCronJobForm({
+                                ...cronJobForm,
+                                target_type: nextType,
+                                target_email: nextType === 'owner' ? (user?.email || '') : cronJobForm.target_email,
+                                target_name: nextType === 'owner' ? (user?.name || 'Owner') : cronJobForm.target_name,
+                              });
+                            }}
+                            className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                          >
+                            <option value="owner">Owner (Myself)</option>
+                            <option value="member">Company Member</option>
+                            <option value="custom_email">Custom Email Address</option>
+                          </select>
+                        </div>
+
+                        {cronJobForm.target_type === 'member' ? (
+                          <div className="sm:col-span-2">
+                            <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">Select Member</label>
+                            <select
+                              value={cronJobForm.target_user_id}
+                              onChange={(e) => {
+                                const m = companyMembers.find((mem) => mem.id === e.target.value);
+                                setCronJobForm({
+                                  ...cronJobForm,
+                                  target_user_id: e.target.value,
+                                  target_email: m?.email || '',
+                                  target_name: m?.name || '',
+                                });
+                              }}
+                              className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                            >
+                              <option value="">-- Choose a member --</option>
+                              {companyMembers.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name} ({m.email}) - {m.role}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <div className="sm:col-span-2">
+                            <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                              {cronJobForm.target_type === 'owner' ? 'Owner Email' : 'Recipient Email *'}
+                            </label>
+                            <input
+                              type="email"
+                              required={cronJobForm.target_type === 'custom_email'}
+                              value={cronJobForm.target_email}
+                              onChange={(e) => setCronJobForm({ ...cronJobForm, target_email: e.target.value })}
+                              placeholder="recipient@company.com"
+                              className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {cronJobForm.action_type !== 'user_notification' && (
+                        <div>
+                          <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                            Send From (Connected Email)
+                          </label>
+                          <select
+                            value={cronJobForm.connected_email_id}
+                            onChange={(e) => setCronJobForm({ ...cronJobForm, connected_email_id: e.target.value })}
+                            className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                          >
+                            <option value="">Auto-select first active Connected Email</option>
+                            {connectedEmails.map((ce) => (
+                              <option key={ce.id} value={ce.id}>
+                                {ce.label ? `${ce.label} — ` : ''}{ce.email_address}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      {/* Schedule Settings */}
+                      <div className="p-3.5 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">Schedule Type</label>
+                            <select
+                              value={cronJobForm.schedule_type}
+                              onChange={(e) => setCronJobForm({ ...cronJobForm, schedule_type: e.target.value as any })}
+                              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                            >
+                              <option value="cron">Cron Expression (UTC)</option>
+                              <option value="interval">Every N Minutes</option>
+                              <option value="once">One-Time Date/Time</option>
+                            </select>
+                          </div>
+
+                          {cronJobForm.schedule_type === 'cron' && (
+                            <div className="sm:col-span-2">
+                              <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                                Cron Expression (min hr dom mon dow)
+                              </label>
+                              <div className="flex gap-2">
+                                <input
+                                  type="text"
+                                  required
+                                  value={cronJobForm.cron_expression}
+                                  onChange={(e) => setCronJobForm({ ...cronJobForm, cron_expression: e.target.value })}
+                                  placeholder="0 9 * * *"
+                                  className="flex-1 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 font-mono focus:border-indigo-500 focus:outline-none"
+                                />
+                                <select
+                                  value=""
+                                  onChange={(e) => {
+                                    if (e.target.value) setCronJobForm({ ...cronJobForm, cron_expression: e.target.value });
+                                  }}
+                                  className="px-2.5 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-300 text-xs focus:outline-none"
+                                >
+                                  <option value="">Presets...</option>
+                                  <option value="*/15 * * * *">Every 15 mins</option>
+                                  <option value="0 * * * *">Hourly</option>
+                                  <option value="0 9 * * *">Daily 09:00 UTC</option>
+                                  <option value="0 9 * * 1-5">Weekdays 09:00 UTC</option>
+                                  <option value="0 9 * * 1">Weekly Mon 09:00 UTC</option>
+                                </select>
+                              </div>
+                            </div>
+                          )}
+
+                          {cronJobForm.schedule_type === 'interval' && (
+                            <div className="sm:col-span-2">
+                              <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">Run Every (Minutes)</label>
+                              <input
+                                type="number"
+                                min={1}
+                                required
+                                value={cronJobForm.interval_minutes}
+                                onChange={(e) => setCronJobForm({ ...cronJobForm, interval_minutes: Number(e.target.value) })}
+                                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                              />
+                            </div>
+                          )}
+
+                          {cronJobForm.schedule_type === 'once' && (
+                            <div className="sm:col-span-2">
+                              <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">Run At (Date & Time)</label>
+                              <input
+                                type="datetime-local"
+                                required
+                                value={cronJobForm.run_at}
+                                onChange={(e) => setCronJobForm({ ...cronJobForm, run_at: e.target.value })}
+                                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Data Scope & AI Integration */}
+                      <div className="p-3.5 rounded-xl bg-indigo-950/20 border border-indigo-900/50 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <span className="text-xs font-semibold text-indigo-200">🤖 Cron Job AI Integration</span>
+                            <p className="text-[11px] text-zinc-400">
+                              Let AI analyze live workspace data and compose the report or message automatically.
+                            </p>
+                          </div>
+                          <label className="inline-flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={cronJobForm.ai_enabled}
+                              onChange={(e) => setCronJobForm({ ...cronJobForm, ai_enabled: e.target.checked })}
+                              className="w-4 h-4 accent-indigo-500 rounded cursor-pointer"
+                            />
+                            <span className="text-xs font-mono text-indigo-300">
+                              {cronJobForm.ai_enabled ? 'AI ENABLED' : 'AI OFF'}
+                            </span>
+                          </label>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">Workspace Data Included</label>
+                            <select
+                              value={cronJobForm.data_scope}
+                              onChange={(e) => setCronJobForm({ ...cronJobForm, data_scope: e.target.value as any })}
+                              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                            >
+                              <option value="all">All Workspace Data (Inbox + Campaigns + Teams)</option>
+                              <option value="inbox">Team Inbox & Open Threads Only</option>
+                              <option value="campaigns">Email Campaigns Stats Only</option>
+                              <option value="teams">Teams & Members Summary</option>
+                              <option value="none">No Data Snapshot (Message Only)</option>
+                            </select>
+                          </div>
+
+                          {cronJobForm.ai_enabled && (
+                            <div>
+                              <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">AI Model</label>
+                              <select
+                                value={cronJobForm.ai_model_id}
+                                onChange={(e) => setCronJobForm({ ...cronJobForm, ai_model_id: e.target.value })}
+                                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                              >
+                                <option value="">Auto (First Active Model / Gemini)</option>
+                                {aiModels.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.name} ({m.provider}/{m.model_name})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+
+                        {cronJobForm.ai_enabled && (
+                          <div>
+                            <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">AI Prompt / Instructions</label>
+                            <textarea
+                              rows={3}
+                              value={cronJobForm.ai_prompt}
+                              onChange={(e) => setCronJobForm({ ...cronJobForm, ai_prompt: e.target.value })}
+                              placeholder="e.g. Summarize unanswered emails, highlight urgent customer requests, and suggest next steps..."
+                              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">Subject / Notification Title</label>
+                        <input
+                          type="text"
+                          value={cronJobForm.subject}
+                          onChange={(e) => setCronJobForm({ ...cronJobForm, subject: e.target.value })}
+                          placeholder="e.g. Daily Workspace Summary"
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Message Template / Additional Context
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={cronJobForm.message_template}
+                          onChange={(e) => setCronJobForm({ ...cronJobForm, message_template: e.target.value })}
+                          placeholder="Optional static text or extra context for AI..."
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-800">
+                        <button
+                          type="button"
+                          onClick={() => setShowCronJobModal(false)}
+                          className="px-4 py-2 rounded-lg border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingCronJob}
+                          className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-medium cursor-pointer"
+                        >
+                          {savingCronJob ? 'Saving...' : editingCronJob ? 'Update Cron Job' : 'Schedule Cron Job'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              )}
+
+              {/* Execution Logs Modal */}
+              {showCronLogsModal && selectedCronJobForLogs && (
+                <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+                  <div className="w-full max-w-2xl rounded-2xl bg-zinc-950 border border-zinc-800 shadow-2xl p-6 space-y-4 max-h-[85vh] overflow-y-auto">
+                    <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+                      <div>
+                        <h2 className="text-base font-semibold text-zinc-100">
+                          Execution Logs — {selectedCronJobForLogs.name}
+                        </h2>
+                        <p className="text-xs text-zinc-400 mt-0.5">Recent scheduled and manual executions</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowCronLogsModal(false)}
+                        className="text-zinc-400 hover:text-zinc-100 text-sm px-2 py-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    {loadingCronJobLogs ? (
+                      <div className="p-8 text-center text-xs font-mono text-zinc-500 animate-pulse">Loading logs...</div>
+                    ) : cronJobLogs.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-zinc-400">No executions recorded yet. Click &ldquo;Run Now&rdquo; to test this job.</div>
+                    ) : (
+                      <div className="space-y-3">
+                        {cronJobLogs.map((log) => (
+                          <div key={log.id} className="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-2 text-xs">
+                            <div className="flex items-center justify-between flex-wrap gap-2">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                                    log.status === 'success'
+                                      ? 'bg-emerald-950/60 text-emerald-400 border-emerald-800/70'
+                                      : 'bg-rose-950/60 text-rose-400 border-rose-800/70'
+                                  }`}
+                                >
+                                  {log.status.toUpperCase()}
+                                </span>
+                                {log.ai_used && (
+                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-950/60 text-indigo-300 border border-indigo-800/60">
+                                    🤖 {log.ai_model_used || 'AI'}
+                                  </span>
+                                )}
+                                <span className="text-zinc-400 font-mono text-[11px]">→ {log.recipient || 'Owner'}</span>
+                              </div>
+                              <span className="text-[10px] font-mono text-zinc-500">
+                                {new Date(log.executed_at).toLocaleString()} {log.duration_ms ? `(${log.duration_ms}ms)` : ''}
+                              </span>
+                            </div>
+                            {log.error_message && (
+                              <div className="p-2 rounded bg-rose-950/40 border border-rose-900/60 text-rose-300 font-mono text-[11px]">
+                                {log.error_message}
+                              </div>
+                            )}
+                            {log.output_preview && (
+                              <pre className="p-3 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-300 text-[11px] whitespace-pre-wrap font-sans max-h-48 overflow-y-auto">
+                                {log.output_preview}
+                              </pre>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Delete Confirmation Modal */}
+              {cronJobToDelete && (
+                <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+                  <div className="w-full max-w-md rounded-2xl bg-zinc-950 border border-zinc-800 p-6 space-y-4">
+                    <h3 className="text-sm font-semibold text-zinc-100">Delete Cron Job?</h3>
+                    <p className="text-xs text-zinc-400">
+                      Are you sure you want to delete <strong className="text-zinc-200">{cronJobToDelete.name}</strong>? This will stop all future scheduled runs.
+                    </p>
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCronJobToDelete(null)}
+                        className="px-3.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300 text-xs cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDeleteCronJob}
+                        disabled={deletingCronJob}
+                        className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium cursor-pointer"
+                      >
+                        {deletingCronJob ? 'Deleting...' : 'Delete'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
