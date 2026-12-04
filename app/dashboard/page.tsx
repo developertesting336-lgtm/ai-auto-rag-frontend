@@ -137,6 +137,7 @@ import {
   fetchCronJobLogs,
   replyCompanyEmail,
   toggleCompanyEmailReadStatus,
+  summarizeCompanyEmail,
   HealthOverviewData,
   ModelHealthItem,
   HealthLogItem,
@@ -906,6 +907,11 @@ export default function DashboardPage() {
   const [replyAttachments, setReplyAttachments] = useState<File[]>([]);
   const [sendingMailReply, setSendingMailReply] = useState(false);
   const replyFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [mailSummaries, setMailSummaries] = useState<Record<string, { text: string; modelUsed?: string }>>({});
+  const [hiddenSummaryIds, setHiddenSummaryIds] = useState<Record<string, boolean>>({});
+  const [summarizingMailId, setSummarizingMailId] = useState<string | null>(null);
+  const [speakingMailId, setSpeakingMailId] = useState<string | null>(null);
+  const [speechRate, setSpeechRate] = useState<number>(1);
   const [syncingUnipileEmails, setSyncingUnipileEmails] = useState(false);
   const [mailSearchQuery, setMailSearchQuery] = useState('');
 
@@ -1845,6 +1851,8 @@ export default function DashboardPage() {
     setStateDropdownOpen(false);
     if (!token || !company) return;
 
+    stopSpeech();
+
     // Optimistically mark email as read for the current team member (Gmail-style)
     if (!mail.is_read) {
       setCompanyMails((prev) =>
@@ -1880,6 +1888,68 @@ export default function DashboardPage() {
       toast.success(nextRead ? 'Marked as read' : 'Marked as unread');
     }
   };
+
+  const stopSpeech = () => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeakingMailId(null);
+  };
+
+  const speakSummaryText = (mailId: string, text: string, rate = speechRate) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      toast.error('Text-to-speech is not supported in this browser.');
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.rate = rate;
+    utterance.onend = () => setSpeakingMailId(null);
+    utterance.onerror = () => setSpeakingMailId(null);
+    setSpeakingMailId(mailId);
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const handleSummarizeAndSpeak = async (mail: CompanyMailItem, forceRegenerate = false) => {
+    if (!token || !company) return;
+
+    if (speakingMailId === mail.id && !forceRegenerate) {
+      stopSpeech();
+      return;
+    }
+
+    setHiddenSummaryIds((prev) => ({ ...prev, [mail.id]: false }));
+
+    const existing = mailSummaries[mail.id];
+    if (existing && !forceRegenerate) {
+      speakSummaryText(mail.id, existing.text);
+      return;
+    }
+
+    setSummarizingMailId(mail.id);
+    try {
+      const res = await summarizeCompanyEmail(company.id, mail.id, token);
+      if (res.success && res.summary) {
+        setMailSummaries((prev) => ({
+          ...prev,
+          [mail.id]: { text: res.summary!, modelUsed: res.modelUsed },
+        }));
+        speakSummaryText(mail.id, res.summary);
+      } else {
+        toast.error(res.error || 'Failed to generate AI summary.');
+      }
+    } finally {
+      setSummarizingMailId(null);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   const handleAddMailNote = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2011,6 +2081,7 @@ export default function DashboardPage() {
           reply_status: res.reply_status || 'replied',
           inbox_state: (res.inbox_state as any) || 'resolved',
           ai_generated_reply: res.reply_text || replyBodyInput.trim(),
+          ai_model_used: null,
         };
         setSelectedCompanyMail((prev) => (prev ? { ...prev, ...updatedFields } : prev));
         setCompanyMails((prev) =>
@@ -7456,70 +7527,226 @@ export default function DashboardPage() {
                                 >
                                   {selectedCompanyMail.is_read ? '● Mark Unread' : '✓ Mark Read'}
                                 </button>
-                                {selectedCompanyMail.tag && (
-                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-violet-950/60 text-violet-300 border border-violet-800/70">
-                                    🏷 {selectedCompanyMail.tag}
-                                  </span>
-                                )}
-                                {formatReplyGoal(selectedCompanyMail.team_reply_goal_minutes) && (
-                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-950/50 text-amber-300 border border-amber-800/70">
-                                    ⏱ SLA: {formatReplyGoal(selectedCompanyMail.team_reply_goal_minutes)}
-                                  </span>
-                                )}
-                                <span
-                                  className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
-                                    selectedCompanyMail.reply_status === 'replied'
-                                      ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-800/70'
-                                      : 'bg-indigo-950/60 text-indigo-300 border border-indigo-800/70'
+                                <button
+                                  type="button"
+                                  disabled={summarizingMailId === selectedCompanyMail.id}
+                                  onClick={() => handleSummarizeAndSpeak(selectedCompanyMail)}
+                                  className={`text-[10px] font-mono px-2.5 py-0.5 rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+                                    speakingMailId === selectedCompanyMail.id
+                                      ? 'bg-emerald-600/90 text-white border-emerald-500 animate-pulse'
+                                      : 'bg-indigo-950/70 hover:bg-indigo-900/80 text-indigo-200 border-indigo-700/70'
                                   }`}
+                                  title="Generate AI conversation summary and speak it aloud"
                                 >
-                                  {selectedCompanyMail.reply_status}
-                                </span>
+                                  {summarizingMailId === selectedCompanyMail.id
+                                    ? '⏳ Summarizing...'
+                                    : speakingMailId === selectedCompanyMail.id
+                                    ? '⏹ Stop Audio'
+                                    : '🔊 AI Listen'}
+                                </button>
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-2.5 text-xs">
-                              <div className="w-7 h-7 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-[11px] font-semibold text-zinc-200 shrink-0">
-                                {(selectedCompanyMail.from_name || selectedCompanyMail.from_email || 'U')[0].toUpperCase()}
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <div className="font-mono text-zinc-200 truncate">
-                                  {selectedCompanyMail.from_name
-                                    ? `${selectedCompanyMail.from_name} <${selectedCompanyMail.from_email}>`
-                                    : selectedCompanyMail.from_email}
-                                </div>
-                                <div className="text-[10px] font-mono text-zinc-500 flex items-center gap-3 flex-wrap">
-                                  {selectedCompanyMail.to_email && <span>To: {selectedCompanyMail.to_email}</span>}
-                                  <span>{new Date(selectedCompanyMail.created_at).toLocaleString()}</span>
-                                  {selectedCompanyMail.team_name && (
-                                    <span className="text-emerald-300">Team: {selectedCompanyMail.team_name}</span>
-                                  )}
-                                </div>
-                              </div>
+                            {/* Tag & Metadata Row under Subject (Front-style) */}
+                            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                              {selectedCompanyMail.tag && (
+                                <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-violet-950/60 text-violet-300 border border-violet-800/70">
+                                  🏷 {selectedCompanyMail.tag}
+                                </span>
+                              )}
+                              {selectedCompanyMail.team_name && (
+                                <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-zinc-900 text-emerald-300 border border-zinc-800">
+                                  Team: {selectedCompanyMail.team_name}
+                                </span>
+                              )}
+                              {formatReplyGoal(selectedCompanyMail.team_reply_goal_minutes) && (
+                                <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-amber-950/50 text-amber-300 border border-amber-800/70">
+                                  ⏱ SLA: {formatReplyGoal(selectedCompanyMail.team_reply_goal_minutes)}
+                                </span>
+                              )}
+                              <span
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded-md ${
+                                  selectedCompanyMail.reply_status === 'replied'
+                                    ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-800/70'
+                                    : 'bg-indigo-950/60 text-indigo-300 border border-indigo-800/70'
+                                }`}
+                              >
+                                {selectedCompanyMail.reply_status}
+                              </span>
                             </div>
                           </div>
 
                           <div className="space-y-3 flex-1 overflow-y-auto min-h-0 pr-1">
+                            {mailSummaries[selectedCompanyMail.id] && !hiddenSummaryIds[selectedCompanyMail.id] && (
+                              <div className="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-700/60 space-y-2">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-[10px] font-mono uppercase tracking-wider text-indigo-300 font-semibold">
+                                      🔊 AI Audio Summary
+                                    </span>
+                                    {mailSummaries[selectedCompanyMail.id].modelUsed && (
+                                      <span className="text-[10px] font-mono text-indigo-400/80">
+                                        ({mailSummaries[selectedCompanyMail.id].modelUsed})
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    {[1, 1.25, 1.5].map((r) => (
+                                      <button
+                                        key={r}
+                                        type="button"
+                                        onClick={() => {
+                                          setSpeechRate(r);
+                                          if (speakingMailId === selectedCompanyMail.id) {
+                                            speakSummaryText(selectedCompanyMail.id, mailSummaries[selectedCompanyMail.id].text, r);
+                                          }
+                                        }}
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono border cursor-pointer ${
+                                          speechRate === r
+                                            ? 'bg-indigo-600 text-white border-indigo-500'
+                                            : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                                        }`}
+                                      >
+                                        {r}x
+                                      </button>
+                                    ))}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        speakingMailId === selectedCompanyMail.id
+                                          ? stopSpeech()
+                                          : speakSummaryText(selectedCompanyMail.id, mailSummaries[selectedCompanyMail.id].text)
+                                      }
+                                      className="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-mono cursor-pointer"
+                                    >
+                                      {speakingMailId === selectedCompanyMail.id ? '⏹ Stop' : '▶ Speak'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={summarizingMailId === selectedCompanyMail.id}
+                                      onClick={() => handleSummarizeAndSpeak(selectedCompanyMail, true)}
+                                      className="px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 text-[10px] font-mono cursor-pointer disabled:opacity-50"
+                                    >
+                                      ↻ Regenerate
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (speakingMailId === selectedCompanyMail.id) stopSpeech();
+                                        setHiddenSummaryIds((prev) => ({ ...prev, [selectedCompanyMail.id]: true }));
+                                      }}
+                                      title="Hide AI Audio Summary"
+                                      className="px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 border border-zinc-700 text-[10px] font-mono cursor-pointer"
+                                    >
+                                      ✕
+                                    </button>
+                                  </div>
+                                </div>
+                                <p className="text-xs text-indigo-100 leading-relaxed font-sans">
+                                  {mailSummaries[selectedCompanyMail.id].text}
+                                </p>
+                              </div>
+                            )}
                             {loadingCompanyMailDetail ? (
-                              <div className="p-8 rounded-lg bg-zinc-950 border border-zinc-800/80 flex items-center justify-center gap-2 text-xs font-mono text-zinc-400">
+                              <div className="p-8 rounded-xl bg-zinc-900/40 border border-zinc-800/80 flex items-center justify-center gap-2 text-xs font-mono text-zinc-400">
                                 <div className="w-4 h-4 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
                                 <span>Fetching full email content from Unipile...</span>
                               </div>
                             ) : (
-                              <div className="p-4 rounded-lg bg-zinc-950 border border-zinc-800/80 text-xs text-zinc-200 whitespace-pre-wrap leading-relaxed font-sans">
-                                {selectedCompanyMail.body || selectedCompanyMail.snippet || 'No email body available.'}
+                              <div className="rounded-xl bg-zinc-900/50 border border-zinc-800/90 p-5 space-y-3.5 shadow-sm">
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <div className="w-8 h-8 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-semibold text-zinc-100 shrink-0">
+                                      {(selectedCompanyMail.from_name || selectedCompanyMail.from_email || 'U')
+                                        .split(/\s+/)
+                                        .slice(0, 2)
+                                        .map((p) => p[0])
+                                        .join('')
+                                        .toUpperCase()}
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-2 flex-wrap">
+                                        <span className="text-xs font-semibold text-zinc-100 truncate">
+                                          {selectedCompanyMail.from_name || selectedCompanyMail.from_email || 'Unknown Sender'}
+                                        </span>
+                                        {selectedCompanyMail.from_name && selectedCompanyMail.from_email && (
+                                          <span className="text-[11px] font-mono text-zinc-400 truncate">
+                                            {selectedCompanyMail.from_email}
+                                          </span>
+                                        )}
+                                      </div>
+                                      {selectedCompanyMail.to_email && (
+                                        <div className="text-[11px] text-zinc-500 truncate">
+                                          To: {selectedCompanyMail.to_email}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <span className="text-[11px] font-mono text-zinc-400 shrink-0">
+                                    {new Date(selectedCompanyMail.created_at).toLocaleString([], {
+                                      month: 'short',
+                                      day: 'numeric',
+                                      hour: 'numeric',
+                                      minute: '2-digit',
+                                    })}
+                                  </span>
+                                </div>
+                                <div className="sm:pl-11 text-[13px] text-zinc-200 whitespace-pre-wrap leading-relaxed font-sans">
+                                  {selectedCompanyMail.body || selectedCompanyMail.snippet || 'No email body available.'}
+                                </div>
                               </div>
                             )}
 
                             {selectedCompanyMail.ai_generated_reply && (
-                              <div className="p-3.5 rounded-lg bg-indigo-950/25 border border-indigo-800/50 space-y-1.5">
-                                <div className="flex items-center justify-between text-[10px] font-mono uppercase text-indigo-300 font-semibold">
-                                  <span>AI Generated Reply</span>
-                                  {selectedCompanyMail.ai_model_used && (
-                                    <span className="text-indigo-400">Model: {selectedCompanyMail.ai_model_used}</span>
-                                  )}
+                              <div
+                                className={`rounded-xl border p-5 space-y-3.5 shadow-sm ${
+                                  selectedCompanyMail.ai_model_used
+                                    ? 'bg-indigo-950/20 border-indigo-800/60'
+                                    : 'bg-zinc-900/50 border-zinc-800/90'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <div
+                                      className={`w-8 h-8 rounded-full border flex items-center justify-center text-xs font-semibold shrink-0 ${
+                                        selectedCompanyMail.ai_model_used
+                                          ? 'bg-indigo-950 border-indigo-700 text-indigo-200'
+                                          : 'bg-emerald-950 border-emerald-700 text-emerald-200'
+                                      }`}
+                                    >
+                                      {selectedCompanyMail.ai_model_used
+                                        ? 'AI'
+                                        : (user?.name || 'Y')[0].toUpperCase()}
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-2 flex-wrap">
+                                        <span className="text-xs font-semibold text-zinc-100">
+                                          {selectedCompanyMail.ai_model_used
+                                            ? 'AI Assistant'
+                                            : user?.name || 'Team Reply'}
+                                        </span>
+                                        <span
+                                          className={`text-[10px] font-mono px-1.5 py-0.2 rounded border ${
+                                            selectedCompanyMail.ai_model_used
+                                              ? 'bg-indigo-950/70 text-indigo-300 border-indigo-700/70'
+                                              : 'bg-emerald-950/70 text-emerald-300 border-emerald-700/70'
+                                          }`}
+                                        >
+                                          {selectedCompanyMail.ai_model_used
+                                            ? `🤖 ${selectedCompanyMail.ai_model_used}`
+                                            : '✓ Sent Reply'}
+                                        </span>
+                                      </div>
+                                      <div className="text-[11px] text-zinc-500 truncate">
+                                        To: {selectedCompanyMail.from_email}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <span className="text-[11px] font-mono text-zinc-500 shrink-0">
+                                    Replied
+                                  </span>
                                 </div>
-                                <div className="text-xs text-indigo-100 whitespace-pre-wrap leading-relaxed font-sans">
+                                <div className="sm:pl-11 text-[13px] text-zinc-200 whitespace-pre-wrap leading-relaxed font-sans">
                                   {selectedCompanyMail.ai_generated_reply}
                                 </div>
                               </div>

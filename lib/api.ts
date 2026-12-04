@@ -2379,3 +2379,21 @@ export async function toggleCompanyEmailReadStatus(
     return { success: false, error: err.message || 'Failed to update read status' };
   }
 }
+
+export async function summarizeCompanyEmail(
+  companyId: string,
+  mailId: string,
+  token: string
+): Promise<{ success: boolean; summary?: string; modelUsed?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/emails/${mailId}/summarize`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to summarize email' };
+  }
+}
