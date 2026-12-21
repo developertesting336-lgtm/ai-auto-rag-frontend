@@ -113,6 +113,13 @@ export interface EmailNoteItem {
   created_at: string;
 }
 
+export interface EmailAttachmentItem {
+  id: string;
+  name: string;
+  content_type?: string;
+  size?: number;
+}
+
 export interface CompanyMailItem {
   id: string;
   source: 'campaign' | 'inbound';
@@ -123,6 +130,10 @@ export interface CompanyMailItem {
   team_reply_goal_minutes?: number | null;
   notes_count?: number;
   is_read?: boolean;
+  thread_key?: string;
+  in_reply_to?: string | null;
+  attachments?: EmailAttachmentItem[];
+  attachments_count?: number;
   message_id?: string | null;
   account_id?: string | null;
   from_email: string;
@@ -2395,5 +2406,196 @@ export async function summarizeCompanyEmail(
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err.message || 'Failed to summarize email' };
+  }
+}
+
+export async function draftCompanyEmailReply(
+  companyId: string,
+  mailId: string,
+  token: string,
+  payload: {
+    tone?: 'professional' | 'friendly' | 'concise' | 'apologetic';
+    currentDraft?: string;
+  } = {}
+): Promise<{
+  success: boolean;
+  draft?: string;
+  tone?: string;
+  modelUsed?: string;
+  policySources?: string[];
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/emails/${mailId}/draft-reply`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to generate AI reply draft' };
+  }
+}
+
+export interface InboxPresenceViewer {
+  userId: string;
+  name: string;
+  email: string;
+  action: 'viewing' | 'replying';
+  updatedAt: number;
+}
+
+export async function updateEmailPresence(
+  companyId: string,
+  mailId: string,
+  action: 'viewing' | 'replying' | 'leave',
+  token: string
+): Promise<{ success: boolean; mailId?: string; viewers?: InboxPresenceViewer[] }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/emails/${mailId}/presence`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action }),
+    });
+    return await res.json();
+  } catch {
+    return { success: false };
+  }
+}
+
+export async function fetchCompanyEmailAttachmentBlob(
+  companyId: string,
+  mailId: string,
+  attachmentId: string,
+  token: string,
+  download = false
+): Promise<{ ok: boolean; blob?: Blob; contentType?: string; error?: string }> {
+  try {
+    const url = `${API_BASE}/api/companies/${companyId}/emails/${mailId}/attachments/${encodeURIComponent(attachmentId)}${download ? '?download=1' : ''}`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      return { ok: false, error: errJson.error || `Failed (${res.status})` };
+    }
+    const blob = await res.blob();
+    return { ok: true, blob, contentType: res.headers.get('content-type') || blob.type };
+  } catch (err: any) {
+    return { ok: false, error: err.message || 'Failed to load attachment' };
+  }
+}
+
+export interface CompanyAnalyticsData {
+  summary: {
+    totalEmails: number;
+    resolvedCount: number;
+    openCount: number;
+    avgFirstResponseMinutes: number;
+    overallSlaComplianceRate: number;
+    aiHandledCount: number;
+    humanHandledCount: number;
+    totalBreached: number;
+  };
+  teamSla: Array<{
+    teamId: string;
+    teamName: string;
+    goalMinutes: number;
+    total: number;
+    compliant: number;
+    atRisk: number;
+    breached: number;
+    complianceRate: number;
+  }>;
+  memberResolution: Array<{
+    memberId: string;
+    name: string;
+    email: string;
+    role: string;
+    assignedTotal: number;
+    resolvedCount: number;
+    openCount: number;
+    resolutionRate: number;
+  }>;
+  busiestHours: Array<{
+    hour: number;
+    label: string;
+    count: number;
+  }>;
+}
+
+export async function fetchCompanyAnalytics(
+  companyId: string,
+  token: string
+): Promise<{ success: boolean; analytics?: CompanyAnalyticsData; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/analytics`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to load analytics' };
+  }
+}
+
+export interface AuditLogItem {
+  id: string;
+  company_id?: string | null;
+  user_id?: string | null;
+  category: 'webhook' | 'ai_execution' | 'team_action';
+  action: string;
+  status: 'success' | 'failed' | 'ignored';
+  actor_name?: string | null;
+  actor_email?: string | null;
+  actor_role?: string | null;
+  target_id?: string | null;
+  summary: string;
+  payload?: any;
+  error_message?: string | null;
+  retryable: boolean;
+  retry_count: number;
+  last_retried_at?: string | null;
+  created_at: string;
+}
+
+export async function fetchCompanyAuditLogs(
+  companyId: string,
+  token: string,
+  filters: { category?: string; status?: string; search?: string } = {}
+): Promise<{ success: boolean; logs?: AuditLogItem[]; error?: string }> {
+  try {
+    const params = new URLSearchParams();
+    if (filters.category && filters.category !== 'all') params.set('category', filters.category);
+    if (filters.status && filters.status !== 'all') params.set('status', filters.status);
+    if (filters.search?.trim()) params.set('search', filters.search.trim());
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/audit-logs${qs}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to load audit logs' };
+  }
+}
+
+export async function retryCompanyAuditLog(
+  companyId: string,
+  logId: string,
+  token: string
+): Promise<{ success: boolean; message?: string; log?: AuditLogItem; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/audit-logs/${logId}/retry`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to retry event' };
   }
 }

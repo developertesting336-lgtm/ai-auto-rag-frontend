@@ -138,6 +138,16 @@ import {
   replyCompanyEmail,
   toggleCompanyEmailReadStatus,
   summarizeCompanyEmail,
+  draftCompanyEmailReply,
+  updateEmailPresence,
+  fetchCompanyEmailAttachmentBlob,
+  fetchCompanyAnalytics,
+  fetchCompanyAuditLogs,
+  retryCompanyAuditLog,
+  InboxPresenceViewer,
+  CompanyAnalyticsData,
+  EmailAttachmentItem,
+  AuditLogItem,
   HealthOverviewData,
   ModelHealthItem,
   HealthLogItem,
@@ -752,7 +762,7 @@ function IconLayers({ className = '' }: { className?: string }) {
   );
 }
 
-type NavSection = 'overview' | 'company' | 'members' | 'teams' | 'connected-emails' | 'inbox' | 'chatbot' | 'email' | 'cron-jobs' | 'models' | 'health' | 'apikeys' | 'billing' | 'settings';
+type NavSection = 'overview' | 'company' | 'members' | 'teams' | 'connected-emails' | 'inbox' | 'chatbot' | 'email' | 'cron-jobs' | 'audit-logs' | 'models' | 'health' | 'apikeys' | 'billing' | 'settings';
 
 const VALID_NAV_SECTIONS: NavSection[] = [
   'overview',
@@ -764,6 +774,7 @@ const VALID_NAV_SECTIONS: NavSection[] = [
   'chatbot',
   'email',
   'cron-jobs',
+  'audit-logs',
   'models',
   'health',
   'apikeys',
@@ -912,6 +923,31 @@ export default function DashboardPage() {
   const [summarizingMailId, setSummarizingMailId] = useState<string | null>(null);
   const [speakingMailId, setSpeakingMailId] = useState<string | null>(null);
   const [speechRate, setSpeechRate] = useState<number>(1);
+  const [mailDrafts, setMailDrafts] = useState<
+    Record<string, { draft: string; tone: string; modelUsed?: string; policySources?: string[] }>
+  >({});
+  const [hiddenDraftIds, setHiddenDraftIds] = useState<Record<string, boolean>>({});
+  const [draftingMailId, setDraftingMailId] = useState<string | null>(null);
+  const [draftTone, setDraftTone] = useState<'professional' | 'friendly' | 'concise' | 'apologetic'>('professional');
+  const [sseConnected, setSseConnected] = useState(false);
+  const [mailPresenceMap, setMailPresenceMap] = useState<Record<string, InboxPresenceViewer[]>>({});
+  const selectedCompanyMailIdRef = useRef<string | null>(null);
+  const [analyticsData, setAnalyticsData] = useState<CompanyAnalyticsData | null>(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  const [expandedThreadMsgIds, setExpandedThreadMsgIds] = useState<Record<string, boolean>>({});
+  const [attachmentPreview, setAttachmentPreview] = useState<{
+    name: string;
+    contentType: string;
+    url: string;
+  } | null>(null);
+  const [loadingAttachmentKey, setLoadingAttachmentKey] = useState<string | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [loadingAuditLogs, setLoadingAuditLogs] = useState(false);
+  const [auditCategoryFilter, setAuditCategoryFilter] = useState<'all' | 'webhook' | 'ai_execution' | 'team_action'>('all');
+  const [auditStatusFilter, setAuditStatusFilter] = useState<'all' | 'success' | 'failed' | 'ignored'>('all');
+  const [auditSearchQuery, setAuditSearchQuery] = useState('');
+  const [selectedAuditLogPayload, setSelectedAuditLogPayload] = useState<AuditLogItem | null>(null);
+  const [retryingAuditLogId, setRetryingAuditLogId] = useState<string | null>(null);
   const [syncingUnipileEmails, setSyncingUnipileEmails] = useState(false);
   const [mailSearchQuery, setMailSearchQuery] = useState('');
 
@@ -1321,45 +1357,134 @@ export default function DashboardPage() {
   const seenCompanyMailIdsRef = useRef<Set<string>>(new Set());
   const mailWatcherInitializedRef = useRef(false);
 
-  // Real-time 10-second incoming mail watcher (live dashboard update + desktop notification)
+  useEffect(() => {
+    selectedCompanyMailIdRef.current = selectedCompanyMail?.id || null;
+  }, [selectedCompanyMail?.id]);
+
+  // Live Real-Time Server-Sent Events (SSE) for instant emails, assignments, status changes, notes, and collision detection
   useEffect(() => {
     if (!token || !company?.id) return;
 
-    const pollIncomingMails = async () => {
+    const sseUrl = `${API_BASE}/api/companies/${company.id}/events?token=${encodeURIComponent(token)}`;
+    const es = new EventSource(sseUrl);
+
+    es.addEventListener('connected', (ev: MessageEvent) => {
+      setSseConnected(true);
       try {
-        const res = await fetchCompanyEmails(company.id, token);
-        if (!res.success || !res.emails) return;
-
-        if (!mailWatcherInitializedRef.current) {
-          res.emails.forEach((m) => seenCompanyMailIdsRef.current.add(m.id));
-          mailWatcherInitializedRef.current = true;
-          return;
-        }
-
-        const newMails = res.emails.filter((m) => !seenCompanyMailIdsRef.current.has(m.id));
-        if (newMails.length > 0) {
-          newMails.forEach((m) => {
-            seenCompanyMailIdsRef.current.add(m.id);
-            const sender = m.from_name || m.from_email || 'Unknown Sender';
-            const tagPrefix = m.tag ? `[${m.tag}] ` : '';
-            toast.info(`New mail from ${sender}: ${tagPrefix}${m.subject}`);
-            if (getNotificationPermission() === 'granted') {
-              showPushNotification(`New Email: ${m.subject}`, {
-                body: `From: ${sender}${m.tag ? ` • Tag: ${m.tag}` : ''}`,
-                tag: `company-mail-${m.id}`,
-              });
-            }
-          });
-          setCompanyMails(res.emails);
+        const data = JSON.parse(ev.data);
+        if (data?.presence) {
+          setMailPresenceMap(data.presence);
         }
       } catch {
-        // silent background poll
+        // ignore parse errors
       }
+    });
+
+    es.addEventListener('new_email', (ev: MessageEvent) => {
+      try {
+        const data = JSON.parse(ev.data);
+        const incoming: CompanyMailItem | undefined = data?.email;
+        if (!incoming) return;
+        if (seenCompanyMailIdsRef.current.has(incoming.id)) return;
+        seenCompanyMailIdsRef.current.add(incoming.id);
+
+        const sender = incoming.from_name || incoming.from_email || 'Unknown Sender';
+        const tagPrefix = incoming.tag ? `[${incoming.tag}] ` : '';
+        toast.info(`New mail from ${sender}: ${tagPrefix}${incoming.subject}`);
+        if (getNotificationPermission() === 'granted') {
+          showPushNotification(`New Email: ${incoming.subject}`, {
+            body: `From: ${sender}${incoming.tag ? ` • Tag: ${incoming.tag}` : ''}`,
+            tag: `company-mail-${incoming.id}`,
+          });
+        }
+
+        setCompanyMails((prev) => {
+          if (prev.some((m) => m.id === incoming.id)) return prev;
+          return [incoming, ...prev];
+        });
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    es.addEventListener('email_updated', (ev: MessageEvent) => {
+      try {
+        const patch = JSON.parse(ev.data);
+        if (!patch?.id) return;
+        setCompanyMails((prev) =>
+          prev.map((m) => (m.id === patch.id ? { ...m, ...patch } : m))
+        );
+        setSelectedCompanyMail((prev) =>
+          prev && prev.id === patch.id ? { ...prev, ...patch } : prev
+        );
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    es.addEventListener('new_note', (ev: MessageEvent) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (!data?.mailId || !data?.note) return;
+        setCompanyMails((prev) =>
+          prev.map((m) =>
+            m.id === data.mailId
+              ? { ...m, notes_count: (m.notes_count || 0) + 1 }
+              : m
+          )
+        );
+        if (selectedCompanyMailIdRef.current === data.mailId) {
+          setSelectedMailNotes((prev) =>
+            prev.some((n) => n.id === data.note.id) ? prev : [...prev, data.note]
+          );
+        }
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    es.addEventListener('presence_update', (ev: MessageEvent) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (!data?.mailId) return;
+        setMailPresenceMap((prev) => ({
+          ...prev,
+          [data.mailId]: Array.isArray(data.viewers) ? data.viewers : [],
+        }));
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    es.onerror = () => {
+      setSseConnected(false);
     };
 
-    const interval = setInterval(pollIncomingMails, 10000);
-    return () => clearInterval(interval);
+    return () => {
+      setSseConnected(false);
+      es.close();
+    };
   }, [token, company?.id]);
+
+  // Agent Collision Detection: broadcast viewing / replying presence heartbeat
+  useEffect(() => {
+    if (!token || !company?.id || currentSection !== 'inbox' || !selectedCompanyMail?.id) {
+      return;
+    }
+
+    const mailId = selectedCompanyMail.id;
+    const action = replyComposerOpen ? 'replying' : 'viewing';
+    updateEmailPresence(company.id, mailId, action, token);
+
+    const heartbeat = setInterval(() => {
+      updateEmailPresence(company.id, mailId, action, token);
+    }, 20000);
+
+    return () => {
+      clearInterval(heartbeat);
+      updateEmailPresence(company.id, mailId, 'leave', token);
+    };
+  }, [token, company?.id, currentSection, selectedCompanyMail?.id, replyComposerOpen]);
 
   // Background 60-second polling for real-time alerts and push dispatch
   useEffect(() => {
@@ -1422,8 +1547,10 @@ export default function DashboardPage() {
       loadMembersAndTeams(chosen.id, authToken);
       if ((chosen.myRole || 'owner') === 'owner') {
         loadCronJobsData(chosen.id, authToken);
+        loadAuditLogsData(chosen.id, authToken);
       } else {
         setCronJobs([]);
+        setAuditLogs([]);
       }
     } else {
       setCompaniesList([]);
@@ -1432,6 +1559,7 @@ export default function DashboardPage() {
       setCompanyMembers([]);
       setCompanyTeams([]);
       setCronJobs([]);
+      setAuditLogs([]);
       setPineconeConfigured(Boolean(res.pineconeConfigured));
     }
   };
@@ -1442,13 +1570,15 @@ export default function DashboardPage() {
     setLoadingConnectedEmails(true);
     setLoadingUnipileAccounts(true);
     setLoadingCompanyMails(true);
+    setLoadingAnalytics(true);
     try {
-      const [mRes, tRes, ceRes, uaRes, mailRes] = await Promise.all([
+      const [mRes, tRes, ceRes, uaRes, mailRes, anaRes] = await Promise.all([
         fetchCompanyMembers(companyId, authToken),
         fetchCompanyTeams(companyId, authToken),
         fetchConnectedEmails(companyId, authToken),
         fetchUnipileAccounts(companyId, authToken),
         fetchCompanyEmails(companyId, authToken),
+        fetchCompanyAnalytics(companyId, authToken).catch(() => ({ success: false as const })),
       ]);
       if (mRes.success && mRes.members) {
         setCompanyMembers(mRes.members);
@@ -1481,12 +1611,18 @@ export default function DashboardPage() {
         setCompanyMails([]);
         setSelectedCompanyMail(null);
       }
+      if (anaRes && anaRes.success && 'analytics' in anaRes && anaRes.analytics) {
+        setAnalyticsData(anaRes.analytics);
+      } else {
+        setAnalyticsData(null);
+      }
     } finally {
       setLoadingMembers(false);
       setLoadingTeams(false);
       setLoadingConnectedEmails(false);
       setLoadingUnipileAccounts(false);
       setLoadingCompanyMails(false);
+      setLoadingAnalytics(false);
     }
   };
 
@@ -1847,6 +1983,9 @@ export default function DashboardPage() {
     setSelectedMailNotes([]);
     setNoteComposerMode(null);
     setNoteInput('');
+    setReplyComposerOpen(false);
+    setReplyBodyInput('');
+    setReplyAttachments([]);
     setAssignDropdownOpen(false);
     setStateDropdownOpen(false);
     if (!token || !company) return;
@@ -1871,6 +2010,136 @@ export default function DashboardPage() {
       }
     } finally {
       setLoadingCompanyMailDetail(false);
+    }
+  };
+
+  const handleGenerateAiDraft = async (
+    mail: CompanyMailItem,
+    tone: 'professional' | 'friendly' | 'concise' | 'apologetic' = draftTone,
+    currentDraft = '',
+    applyToComposer = false
+  ) => {
+    if (!token || !company) return;
+    setDraftTone(tone);
+    setHiddenDraftIds((prev) => ({ ...prev, [mail.id]: false }));
+    setDraftingMailId(mail.id);
+    try {
+      const res = await draftCompanyEmailReply(company.id, mail.id, token, {
+        tone,
+        currentDraft,
+      });
+      if (res.success && res.draft) {
+        setMailDrafts((prev) => ({
+          ...prev,
+          [mail.id]: {
+            draft: res.draft!,
+            tone: res.tone || tone,
+            modelUsed: res.modelUsed,
+            policySources: res.policySources,
+          },
+        }));
+        if (applyToComposer && selectedCompanyMailIdRef.current === mail.id) {
+          setReplyBodyInput(res.draft);
+        }
+      } else if (applyToComposer) {
+        toast.error(res.error || 'Failed to generate AI reply draft.');
+      }
+    } finally {
+      setDraftingMailId((prev) => (prev === mail.id ? null : prev));
+    }
+  };
+
+  const handleUseSuggestedDraft = (mail: CompanyMailItem, draftText: string) => {
+    setNoteComposerMode(null);
+    setReplyToInput(mail.from_email || '');
+    setReplyCcInput('');
+    const subj = mail.subject || '';
+    setReplySubjectInput(subj.toLowerCase().startsWith('re:') ? subj : `Re: ${subj}`);
+    setReplyBodyInput(draftText);
+    setReplyAttachments([]);
+    setReplyComposerOpen(true);
+  };
+
+  const handlePreviewAttachment = async (mailId: string, att: EmailAttachmentItem) => {
+    if (!token || !company) return;
+    const key = `${mailId}:${att.id}`;
+    setLoadingAttachmentKey(key);
+    try {
+      const res = await fetchCompanyEmailAttachmentBlob(company.id, mailId, att.id, token, false);
+      if (res.ok && res.blob) {
+        const blobUrl = URL.createObjectURL(res.blob);
+        setAttachmentPreview({
+          name: att.name,
+          contentType: res.contentType || att.content_type || 'application/octet-stream',
+          url: blobUrl,
+        });
+      } else {
+        toast.error(res.error || 'Could not load attachment preview.');
+      }
+    } finally {
+      setLoadingAttachmentKey(null);
+    }
+  };
+
+  const handleDownloadAttachment = async (mailId: string, att: EmailAttachmentItem) => {
+    if (!token || !company) return;
+    const key = `dl:${mailId}:${att.id}`;
+    setLoadingAttachmentKey(key);
+    try {
+      const res = await fetchCompanyEmailAttachmentBlob(company.id, mailId, att.id, token, true);
+      if (res.ok && res.blob) {
+        const blobUrl = URL.createObjectURL(res.blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = att.name || 'attachment';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+      } else {
+        toast.error(res.error || 'Failed to download attachment.');
+      }
+    } finally {
+      setLoadingAttachmentKey(null);
+    }
+  };
+
+  const loadAuditLogsData = async (
+    companyId?: string,
+    authToken?: string,
+    overrides?: { category?: string; status?: string; search?: string }
+  ) => {
+    const cid = companyId || company?.id;
+    const tk = authToken || token;
+    if (!cid || !tk) return;
+    setLoadingAuditLogs(true);
+    try {
+      const res = await fetchCompanyAuditLogs(cid, tk, {
+        category: overrides?.category ?? auditCategoryFilter,
+        status: overrides?.status ?? auditStatusFilter,
+        search: overrides?.search ?? auditSearchQuery,
+      });
+      if (res.success && res.logs) {
+        setAuditLogs(res.logs);
+      }
+    } finally {
+      setLoadingAuditLogs(false);
+    }
+  };
+
+  const handleRetryAuditLog = async (log: AuditLogItem) => {
+    if (!company || !token) return;
+    setRetryingAuditLogId(log.id);
+    try {
+      const res = await retryCompanyAuditLog(company.id, log.id, token);
+      if (res.success) {
+        toast.success(res.message || 'Event retried successfully.');
+      } else {
+        toast.error(res.error || 'Retry failed.');
+      }
+      await loadAuditLogsData(company.id, token);
+    } finally {
+      setRetryingAuditLogId(null);
     }
   };
 
@@ -3534,10 +3803,14 @@ export default function DashboardPage() {
     try {
       const res = await changePassword({ currentPassword, newPassword }, token);
       if (res.success) {
+        if ((res as any).token) {
+          setToken((res as any).token);
+        }
         setCurrentPassword('');
         setNewPassword('');
         setConfirmPassword('');
         setPasswordMessage({ text: 'Password changed successfully.' });
+        toast.success('Password changed successfully.');
       } else {
         setPasswordMessage({ text: res.error || 'Failed to change password.', error: true });
       }
@@ -3779,31 +4052,55 @@ export default function DashboardPage() {
                 </button>
 
                 {currentCompanyRole === 'owner' && (
-                  <button
-                    onClick={() => {
-                      setCurrentSection('cron-jobs');
-                      setSidebarOpen(false);
-                    }}
-                    className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'cron-jobs'
-                        ? 'bg-zinc-800 text-white shadow-xs'
-                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                      }`}
-                  >
-                    <div className="flex items-center gap-2.5 truncate">
-                      <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                        <IconActivity className={currentSection === 'cron-jobs' ? 'text-indigo-400' : 'text-zinc-400'} />
+                  <>
+                    <button
+                      onClick={() => {
+                        setCurrentSection('cron-jobs');
+                        setSidebarOpen(false);
+                      }}
+                      className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'cron-jobs'
+                          ? 'bg-zinc-800 text-white shadow-xs'
+                          : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                        }`}
+                    >
+                      <div className="flex items-center gap-2.5 truncate">
+                        <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                          <IconActivity className={currentSection === 'cron-jobs' ? 'text-indigo-400' : 'text-zinc-400'} />
+                        </div>
+                        <span className="truncate">Cron Jobs & AI</span>
                       </div>
-                      <span className="truncate">Cron Jobs & AI</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                      {cronJobs.length > 0 && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700/60">
-                          {cronJobs.length}
-                        </span>
+                      <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                        {cronJobs.length > 0 && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700/60">
+                            {cronJobs.length}
+                          </span>
+                        )}
+                        {cronJobs.some((j) => j.status === 'active') && <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />}
+                      </div>
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        setCurrentSection('audit-logs');
+                        setSidebarOpen(false);
+                        loadAuditLogsData();
+                      }}
+                      className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'audit-logs'
+                          ? 'bg-zinc-800 text-white shadow-xs'
+                          : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                        }`}
+                    >
+                      <div className="flex items-center gap-2.5 truncate">
+                        <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                          <IconCode className={currentSection === 'audit-logs' ? 'text-emerald-400' : 'text-zinc-400'} />
+                        </div>
+                        <span className="truncate">Webhook & Audit Logs</span>
+                      </div>
+                      {auditLogs.some((l) => l.status === 'failed') && (
+                        <span className="w-2 h-2 rounded-full bg-rose-400 shrink-0 ml-2" title="Failed deliveries detected" />
                       )}
-                      {cronJobs.some((j) => j.status === 'active') && <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />}
-                    </div>
-                  </button>
+                    </button>
+                  </>
                 )}
 
                 <div className="pt-3 pb-1 px-2">
@@ -4591,6 +4888,292 @@ export default function DashboardPage() {
                   </div>
                 </div>
               </div>
+
+              {/* Team & SLA Analytics Dashboard (Visible to Owner & Admin) */}
+              {currentCompanyRole !== 'employee' && company && (
+                <div className="p-6 rounded-2xl bg-zinc-900/50 border border-zinc-800/80 space-y-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-zinc-800/80">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-sm font-semibold text-zinc-100">Team &amp; SLA Analytics</h2>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/70">
+                          LIVE KPIs
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-400 mt-0.5">
+                        First-response speed, team SLA compliance vs. breach rates, member resolution volume, AI vs. human handling, and busiest hours.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (token && company) loadMembersAndTeams(company.id, token);
+                        }}
+                        disabled={loadingAnalytics}
+                        className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <IconRefresh className={`w-3.5 h-3.5 ${loadingAnalytics ? 'animate-spin' : ''}`} />
+                        <span>Refresh</span>
+                      </button>
+                      {currentCompanyRole === 'owner' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCurrentSection('cron-jobs');
+                            openCreateCronModal('weekly_summary');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <span>Schedule Weekly KPI Email →</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {!analyticsData ? (
+                    <div className="p-8 text-center text-xs font-mono text-zinc-500">
+                      {loadingAnalytics ? 'Calculating Team & SLA analytics...' : 'No analytics data available yet.'}
+                    </div>
+                  ) : (
+                    <>
+                      {/* Top KPI Summary Cards */}
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                            Avg First-Response Time
+                          </span>
+                          <div className="text-xl font-bold font-mono text-zinc-100">
+                            {analyticsData.summary.avgFirstResponseMinutes >= 60
+                              ? `${Math.floor(analyticsData.summary.avgFirstResponseMinutes / 60)}h ${analyticsData.summary.avgFirstResponseMinutes % 60}m`
+                              : `${analyticsData.summary.avgFirstResponseMinutes}m`}
+                          </div>
+                          <span className="text-[11px] text-zinc-500">Across resolved threads</span>
+                        </div>
+
+                        <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                            SLA Compliance Rate
+                          </span>
+                          <div
+                            className={`text-xl font-bold font-mono ${
+                              analyticsData.summary.overallSlaComplianceRate >= 85
+                                ? 'text-emerald-400'
+                                : analyticsData.summary.overallSlaComplianceRate >= 65
+                                ? 'text-amber-400'
+                                : 'text-rose-400'
+                            }`}
+                          >
+                            {analyticsData.summary.overallSlaComplianceRate}%
+                          </div>
+                          <span className="text-[11px] text-zinc-500">
+                            {analyticsData.summary.totalBreached} breached
+                          </span>
+                        </div>
+
+                        <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                            AI vs. Human Resolved
+                          </span>
+                          <div className="text-xl font-bold font-mono text-indigo-300">
+                            {analyticsData.summary.aiHandledCount} / {analyticsData.summary.humanHandledCount}
+                          </div>
+                          <span className="text-[11px] text-zinc-500">
+                            {analyticsData.summary.resolvedCount} total resolved
+                          </span>
+                        </div>
+
+                        <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                            Total Inbox Volume
+                          </span>
+                          <div className="text-xl font-bold font-mono text-zinc-100">
+                            {analyticsData.summary.totalEmails}
+                          </div>
+                          <span className="text-[11px] text-zinc-500">
+                            {analyticsData.summary.openCount} currently open
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Middle Row: Team SLA Compliance & Member Resolution Volume */}
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        {/* SLA Compliance vs Breach per Team */}
+                        <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-800/80 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                              SLA Compliance vs. Breach by Team
+                            </h3>
+                            <span className="text-[10px] font-mono text-zinc-500">
+                              {analyticsData.teamSla.length} teams
+                            </span>
+                          </div>
+                          {analyticsData.teamSla.length === 0 ? (
+                            <p className="text-xs text-zinc-500 font-mono">No teams configured yet.</p>
+                          ) : (
+                            <div className="space-y-3">
+                              {analyticsData.teamSla.map((t) => {
+                                const total = Math.max(1, t.total);
+                                const compPct = Math.round(((t.compliant + t.atRisk) / total) * 100);
+                                const breachPct = 100 - compPct;
+                                return (
+                                  <div key={t.teamId} className="space-y-1">
+                                    <div className="flex items-center justify-between text-xs">
+                                      <span className="font-medium text-zinc-200">{t.teamName}</span>
+                                      <span className="text-[11px] font-mono text-zinc-400">
+                                        {t.complianceRate}% SLA ({t.compliant + t.atRisk} ok / {t.breached} breached)
+                                      </span>
+                                    </div>
+                                    <div className="h-2.5 w-full rounded-full bg-zinc-900 overflow-hidden flex">
+                                      <div
+                                        className="h-full bg-emerald-500 transition-all"
+                                        style={{ width: `${t.total > 0 ? compPct : 100}%` }}
+                                      />
+                                      {t.breached > 0 && (
+                                        <div
+                                          className="h-full bg-rose-500 transition-all"
+                                          style={{ width: `${breachPct}%` }}
+                                        />
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Resolution Volume per Team Member */}
+                        <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-800/80 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                              Resolution Volume per Member
+                            </h3>
+                            <span className="text-[10px] font-mono text-zinc-500">
+                              {analyticsData.memberResolution.length} members
+                            </span>
+                          </div>
+                          {analyticsData.memberResolution.length === 0 ? (
+                            <p className="text-xs text-zinc-500 font-mono">No members added yet.</p>
+                          ) : (
+                            <div className="space-y-2.5 max-h-48 overflow-y-auto pr-1">
+                              {analyticsData.memberResolution.map((mem) => {
+                                const maxAssigned = Math.max(
+                                  1,
+                                  ...analyticsData.memberResolution.map((x) => x.assignedTotal)
+                                );
+                                const barPct = Math.round((mem.resolvedCount / maxAssigned) * 100);
+                                return (
+                                  <div key={mem.memberId} className="space-y-1">
+                                    <div className="flex items-center justify-between text-xs">
+                                      <span className="text-zinc-200 truncate">{mem.name}</span>
+                                      <span className="text-[11px] font-mono text-zinc-400 shrink-0">
+                                        {mem.resolvedCount} resolved / {mem.assignedTotal} assigned ({mem.resolutionRate}%)
+                                      </span>
+                                    </div>
+                                    <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
+                                      <div
+                                        className="h-full bg-indigo-500 rounded-full transition-all"
+                                        style={{ width: `${barPct}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Bottom Row: AI vs Human Ratio + Busiest Hours Bar Chart */}
+                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                        <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-800/80 space-y-3">
+                          <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                            AI-Handled vs. Human-Handled
+                          </h3>
+                          {(() => {
+                            const totalHandled =
+                              analyticsData.summary.aiHandledCount + analyticsData.summary.humanHandledCount;
+                            const aiPct =
+                              totalHandled > 0
+                                ? Math.round((analyticsData.summary.aiHandledCount / totalHandled) * 100)
+                                : 0;
+                            const humanPct = totalHandled > 0 ? 100 - aiPct : 0;
+                            return (
+                              <div className="space-y-3">
+                                <div className="h-4 w-full rounded-full bg-zinc-900 overflow-hidden flex">
+                                  <div className="h-full bg-indigo-500" style={{ width: `${aiPct}%` }} />
+                                  <div className="h-full bg-emerald-500" style={{ width: `${humanPct}%` }} />
+                                </div>
+                                <div className="space-y-1.5 text-xs font-mono">
+                                  <div className="flex items-center justify-between">
+                                    <span className="flex items-center gap-2 text-indigo-300">
+                                      <span className="w-2.5 h-2.5 rounded-sm bg-indigo-500" /> AI-Handled
+                                    </span>
+                                    <span className="text-zinc-200">
+                                      {analyticsData.summary.aiHandledCount} ({aiPct}%)
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between">
+                                    <span className="flex items-center gap-2 text-emerald-300">
+                                      <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" /> Human-Handled
+                                    </span>
+                                    <span className="text-zinc-200">
+                                      {analyticsData.summary.humanHandledCount} ({humanPct}%)
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </div>
+
+                        <div className="lg:col-span-2 p-4 rounded-xl bg-zinc-950 border border-zinc-800/80 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                              Busiest Hours (24h Email Volume)
+                            </h3>
+                            <span className="text-[10px] font-mono text-zinc-500">
+                              Peak:{' '}
+                              {(() => {
+                                const peak = [...analyticsData.busiestHours].sort((a, b) => b.count - a.count)[0];
+                                return peak ? `${peak.label} (${peak.count})` : '—';
+                              })()}
+                            </span>
+                          </div>
+                          <div className="h-28 flex items-end gap-1 pt-2">
+                            {(() => {
+                              const maxHour = Math.max(1, ...analyticsData.busiestHours.map((h) => h.count));
+                              return analyticsData.busiestHours.map((h) => {
+                                const heightPct = Math.max(h.count > 0 ? 12 : 4, Math.round((h.count / maxHour) * 100));
+                                return (
+                                  <div
+                                    key={h.hour}
+                                    title={`${h.label}: ${h.count} email(s)`}
+                                    className="flex-1 flex flex-col items-center justify-end gap-1 h-full group"
+                                  >
+                                    <div
+                                      className={`w-full rounded-t transition-all ${
+                                        h.count > 0
+                                          ? 'bg-indigo-500/80 group-hover:bg-indigo-400'
+                                          : 'bg-zinc-800/70'
+                                      }`}
+                                      style={{ height: `${heightPct}%` }}
+                                    />
+                                    {h.hour % 4 === 0 && (
+                                      <span className="text-[9px] font-mono text-zinc-500">{h.hour}h</span>
+                                    )}
+                                  </div>
+                                );
+                              });
+                            })()}
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -7091,6 +7674,17 @@ export default function DashboardPage() {
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/80 shrink-0">
                     {companyMails.length} {companyMails.length === 1 ? 'Mail' : 'Mails'}
                   </span>
+                  <span
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full border shrink-0 flex items-center gap-1 ${
+                      sseConnected
+                        ? 'bg-emerald-950/50 text-emerald-300 border-emerald-800/70'
+                        : 'bg-zinc-900 text-zinc-500 border-zinc-800'
+                    }`}
+                    title={sseConnected ? 'Live SSE stream connected' : 'Reconnecting live stream...'}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${sseConnected ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-500'}`} />
+                    <span>{sseConnected ? 'Live' : 'Connecting'}</span>
+                  </span>
                 </div>
 
                 {company && (
@@ -7165,9 +7759,68 @@ export default function DashboardPage() {
                   );
                 });
 
+                // Group filtered emails into Gmail-style Conversation Threads (Re:, Fwd:, in_reply_to, thread_key)
+                const msgIdToThreadKey = new Map<string, string>();
+                filteredInboxMails.forEach((m) => {
+                  const key =
+                    m.thread_key ||
+                    (() => {
+                      const clean = (m.subject || '').replace(/^((re|fwd|fw)\s*:\s*)+/gi, '').trim().toLowerCase();
+                      return clean && clean !== 'no subject' ? `subj:${clean}` : `id:${m.id}`;
+                    })();
+                  if (m.message_id) msgIdToThreadKey.set(m.message_id, key);
+                });
+
+                const threadGroupsMap = new Map<string, CompanyMailItem[]>();
+                filteredInboxMails.forEach((m) => {
+                  const replyParentKey = m.in_reply_to ? msgIdToThreadKey.get(m.in_reply_to) : null;
+                  const clean = (m.subject || '').replace(/^((re|fwd|fw)\s*:\s*)+/gi, '').trim().toLowerCase();
+                  const key =
+                    replyParentKey ||
+                    m.thread_key ||
+                    (clean && clean !== 'no subject' ? `subj:${clean}` : `id:${m.id}`);
+                  if (!threadGroupsMap.has(key)) threadGroupsMap.set(key, []);
+                  threadGroupsMap.get(key)!.push(m);
+                });
+
+                const groupedThreads = Array.from(threadGroupsMap.entries())
+                  .map(([threadKey, msgs]) => {
+                    const chronological = [...msgs].sort(
+                      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+                    );
+                    const latest = chronological[chronological.length - 1];
+                    const hasUnread = chronological.some((x) => !x.is_read);
+                    const totalAttachments = chronological.reduce(
+                      (sum, x) => sum + (x.attachments_count || x.attachments?.length || 0),
+                      0
+                    );
+                    const totalNotes = chronological.reduce((sum, x) => sum + (x.notes_count || 0), 0);
+                    return {
+                      threadKey,
+                      messages: chronological,
+                      latest,
+                      hasUnread,
+                      totalAttachments,
+                      totalNotes,
+                    };
+                  })
+                  .sort(
+                    (a, b) =>
+                      new Date(b.latest.created_at).getTime() - new Date(a.latest.created_at).getTime()
+                  );
+
+                const activeThread = selectedCompanyMail
+                  ? groupedThreads.find((t) => t.messages.some((m) => m.id === selectedCompanyMail.id)) || null
+                  : null;
+                const activeThreadMessages = activeThread
+                  ? activeThread.messages
+                  : selectedCompanyMail
+                  ? [selectedCompanyMail]
+                  : [];
+
                 return (
                 <div className="flex-1 flex flex-col lg:flex-row min-h-0 w-full overflow-hidden">
-                  {/* Left Pane: Conversation List */}
+                  {/* Left Pane: Conversation List (Grouped by Thread) */}
                   <div className="w-full lg:w-[360px] xl:w-[400px] max-h-[38vh] lg:max-h-none shrink-0 border-b lg:border-b-0 lg:border-r border-zinc-800/80 bg-zinc-900/30 flex flex-col min-h-0">
                     <div className="p-3 border-b border-zinc-800/80 space-y-2.5">
                       <input
@@ -7202,20 +7855,24 @@ export default function DashboardPage() {
                       </div>
                     </div>
                     <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/60 min-h-0">
-                      {filteredInboxMails.length === 0 ? (
+                      {groupedThreads.length === 0 ? (
                         <div className="p-8 text-center text-xs font-mono text-zinc-500">
                           No emails match this filter.
                         </div>
-                      ) : filteredInboxMails.map((mail) => {
+                      ) : groupedThreads.map((thread) => {
+                        const mail = thread.latest;
                         const sla = getMailSlaStatus(mail);
-                        const isUnread = !mail.is_read;
+                        const isUnread = thread.hasUnread;
+                        const isSelected = Boolean(
+                          selectedCompanyMail && thread.messages.some((m) => m.id === selectedCompanyMail.id)
+                        );
                         return (
                           <button
-                            key={mail.id}
+                            key={thread.threadKey}
                             type="button"
                             onClick={() => handleOpenCompanyMail(mail)}
                             className={`w-full text-left p-3.5 transition-colors cursor-pointer space-y-1.5 ${
-                              selectedCompanyMail?.id === mail.id
+                              isSelected
                                 ? 'bg-indigo-950/35 border-l-2 border-indigo-500'
                                 : isUnread
                                 ? 'bg-zinc-900/75 hover:bg-zinc-900'
@@ -7237,6 +7894,11 @@ export default function DashboardPage() {
                                 >
                                   {mail.from_name || mail.from_email || 'Unknown Sender'}
                                 </span>
+                                {thread.messages.length > 1 && (
+                                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-300 border border-zinc-700 shrink-0">
+                                    {thread.messages.length}
+                                  </span>
+                                )}
                               </div>
                               <span
                                 className={`text-[10px] font-mono shrink-0 ${
@@ -7272,6 +7934,11 @@ export default function DashboardPage() {
                                   👤 {mail.assigned_to_name}
                                 </span>
                               )}
+                              {thread.totalAttachments > 0 && (
+                                <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-300 border border-zinc-700">
+                                  📎 {thread.totalAttachments}
+                                </span>
+                              )}
                               {sla && (
                                 <span
                                   className={`text-[9px] font-mono px-1.5 py-0.5 rounded border ${
@@ -7292,11 +7959,29 @@ export default function DashboardPage() {
                               >
                                 {mail.reply_status}
                               </span>
-                              {(mail.notes_count || 0) > 0 && (
+                              {thread.totalNotes > 0 && (
                                 <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-950/40 text-amber-300 border border-amber-800/60">
-                                  💬 {mail.notes_count}
+                                  💬 {thread.totalNotes}
                                 </span>
                               )}
+                              {(() => {
+                                const otherViewers = (mailPresenceMap[mail.id] || []).filter(
+                                  (v) => v.userId !== user?.id
+                                );
+                                if (otherViewers.length === 0) return null;
+                                const isReplying = otherViewers.some((v) => v.action === 'replying');
+                                return (
+                                  <span
+                                    className={`text-[9px] font-mono px-1.5 py-0.5 rounded border ${
+                                      isReplying
+                                        ? 'bg-amber-950/70 text-amber-300 border-amber-700/80 animate-pulse'
+                                        : 'bg-sky-950/60 text-sky-300 border-sky-800/70'
+                                    }`}
+                                  >
+                                    {isReplying ? '✍️' : '👁️'} {otherViewers.map((v) => v.name.split(' ')[0]).join(', ')}
+                                  </span>
+                                );
+                              })()}
                             </div>
                           </button>
                         );
@@ -7544,6 +8229,15 @@ export default function DashboardPage() {
                                     ? '⏹ Stop Audio'
                                     : '🔊 AI Listen'}
                                 </button>
+                                <button
+                                  type="button"
+                                  disabled={draftingMailId === selectedCompanyMail.id}
+                                  onClick={() => handleGenerateAiDraft(selectedCompanyMail, draftTone, '', false)}
+                                  className="text-[10px] font-mono px-2.5 py-0.5 rounded-full border bg-violet-950/70 hover:bg-violet-900/80 text-violet-200 border-violet-700/70 transition-colors cursor-pointer disabled:opacity-50"
+                                  title="Generate an AI reply suggestion using email, notes & policies"
+                                >
+                                  {draftingMailId === selectedCompanyMail.id ? '⏳ Drafting...' : '✨ AI Draft'}
+                                </button>
                               </div>
                             </div>
 
@@ -7574,6 +8268,38 @@ export default function DashboardPage() {
                                 {selectedCompanyMail.reply_status}
                               </span>
                             </div>
+
+                            {/* Live Agent Collision Detection Banner */}
+                            {(() => {
+                              const otherViewers = (mailPresenceMap[selectedCompanyMail.id] || []).filter(
+                                (v) => v.userId !== user?.id
+                              );
+                              if (otherViewers.length === 0) return null;
+                              const replyingAgents = otherViewers.filter((v) => v.action === 'replying');
+                              const viewingAgents = otherViewers.filter((v) => v.action !== 'replying');
+                              return (
+                                <div className="flex items-center gap-2 flex-wrap pt-1">
+                                  {replyingAgents.length > 0 && (
+                                    <div className="px-2.5 py-1 rounded-lg bg-amber-950/60 border border-amber-700/80 text-amber-200 text-[11px] font-mono flex items-center gap-1.5 animate-pulse">
+                                      <span>⚠️</span>
+                                      <span>
+                                        {replyingAgents.map((a) => a.name).join(', ')}{' '}
+                                        {replyingAgents.length === 1 ? 'is' : 'are'} currently replying to this email...
+                                      </span>
+                                    </div>
+                                  )}
+                                  {viewingAgents.length > 0 && (
+                                    <div className="px-2.5 py-1 rounded-lg bg-sky-950/50 border border-sky-800/70 text-sky-200 text-[11px] font-mono flex items-center gap-1.5">
+                                      <span>👁️</span>
+                                      <span>
+                                        {viewingAgents.map((a) => a.name).join(', ')}{' '}
+                                        {viewingAgents.length === 1 ? 'is' : 'are'} viewing
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
 
                           <div className="space-y-3 flex-1 overflow-y-auto min-h-0 pr-1">
@@ -7653,46 +8379,185 @@ export default function DashboardPage() {
                                 <span>Fetching full email content from Unipile...</span>
                               </div>
                             ) : (
-                              <div className="rounded-xl bg-zinc-900/50 border border-zinc-800/90 p-5 space-y-3.5 shadow-sm">
-                                <div className="flex items-start justify-between gap-3">
-                                  <div className="flex items-center gap-3 min-w-0">
-                                    <div className="w-8 h-8 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-semibold text-zinc-100 shrink-0">
-                                      {(selectedCompanyMail.from_name || selectedCompanyMail.from_email || 'U')
-                                        .split(/\s+/)
-                                        .slice(0, 2)
-                                        .map((p) => p[0])
-                                        .join('')
-                                        .toUpperCase()}
-                                    </div>
-                                    <div className="min-w-0">
-                                      <div className="flex items-center gap-2 flex-wrap">
-                                        <span className="text-xs font-semibold text-zinc-100 truncate">
-                                          {selectedCompanyMail.from_name || selectedCompanyMail.from_email || 'Unknown Sender'}
-                                        </span>
-                                        {selectedCompanyMail.from_name && selectedCompanyMail.from_email && (
-                                          <span className="text-[11px] font-mono text-zinc-400 truncate">
-                                            {selectedCompanyMail.from_email}
-                                          </span>
-                                        )}
-                                      </div>
-                                      {selectedCompanyMail.to_email && (
-                                        <div className="text-[11px] text-zinc-500 truncate">
-                                          To: {selectedCompanyMail.to_email}
+                              <div className="space-y-3">
+                                {activeThreadMessages.map((msg, idx) => {
+                                  const isLatest = msg.id === selectedCompanyMail.id || idx === activeThreadMessages.length - 1;
+                                  const isExpanded = isLatest || Boolean(expandedThreadMsgIds[msg.id]);
+                                  const msgAtts = msg.attachments || [];
+                                  return (
+                                    <div
+                                      key={msg.id}
+                                      className="rounded-xl bg-zinc-900/50 border border-zinc-800/90 p-5 space-y-3.5 shadow-sm"
+                                    >
+                                      <div
+                                        onClick={() => {
+                                          if (!isLatest) {
+                                            setExpandedThreadMsgIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }));
+                                          }
+                                        }}
+                                        className={`flex items-start justify-between gap-3 ${!isLatest ? 'cursor-pointer' : ''}`}
+                                      >
+                                        <div className="flex items-center gap-3 min-w-0">
+                                          <div className="w-8 h-8 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-semibold text-zinc-100 shrink-0">
+                                            {(msg.from_name || msg.from_email || 'U')
+                                              .split(/\s+/)
+                                              .slice(0, 2)
+                                              .map((p) => p[0])
+                                              .join('')
+                                              .toUpperCase()}
+                                          </div>
+                                          <div className="min-w-0">
+                                            <div className="flex items-center gap-2 flex-wrap">
+                                              <span className="text-xs font-semibold text-zinc-100 truncate">
+                                                {msg.from_name || msg.from_email || 'Unknown Sender'}
+                                              </span>
+                                              {msg.from_name && msg.from_email && (
+                                                <span className="text-[11px] font-mono text-zinc-400 truncate">
+                                                  {msg.from_email}
+                                                </span>
+                                              )}
+                                              {activeThreadMessages.length > 1 && !isLatest && (
+                                                <span className="text-[10px] font-mono text-zinc-500">
+                                                  {isExpanded ? '▾ Collapse' : '▸ Expand'}
+                                                </span>
+                                              )}
+                                            </div>
+                                            {isExpanded && msg.to_email && (
+                                              <div className="text-[11px] text-zinc-500 truncate">
+                                                To: {msg.to_email}
+                                              </div>
+                                            )}
+                                            {!isExpanded && (
+                                              <div className="text-[11px] text-zinc-500 truncate">
+                                                {msg.snippet || msg.body}
+                                              </div>
+                                            )}
+                                          </div>
                                         </div>
+                                        <span className="text-[11px] font-mono text-zinc-400 shrink-0">
+                                          {new Date(msg.created_at).toLocaleString([], {
+                                            month: 'short',
+                                            day: 'numeric',
+                                            hour: 'numeric',
+                                            minute: '2-digit',
+                                          })}
+                                        </span>
+                                      </div>
+
+                                      {isExpanded && (
+                                        <>
+                                          <div className="sm:pl-11 text-[13px] text-zinc-200 whitespace-pre-wrap leading-relaxed font-sans">
+                                            {msg.body || msg.snippet || 'No email body available.'}
+                                          </div>
+
+                                          {msgAtts.length > 0 && (
+                                            <div className="sm:pl-11 pt-2 border-t border-zinc-800/70 space-y-1.5">
+                                              <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                                                Attachments ({msgAtts.length})
+                                              </div>
+                                              <div className="flex items-center gap-2 flex-wrap">
+                                                {msgAtts.map((att) => (
+                                                  <div
+                                                    key={att.id}
+                                                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs"
+                                                  >
+                                                    <span className="text-zinc-200 truncate max-w-[180px]">
+                                                      📎 {att.name}
+                                                    </span>
+                                                    {att.size ? (
+                                                      <span className="text-[10px] font-mono text-zinc-500">
+                                                        {Math.max(1, Math.round(att.size / 1024))} KB
+                                                      </span>
+                                                    ) : null}
+                                                    <button
+                                                      type="button"
+                                                      disabled={loadingAttachmentKey === `${msg.id}:${att.id}`}
+                                                      onClick={() => handlePreviewAttachment(msg.id, att)}
+                                                      className="px-2 py-0.5 rounded bg-indigo-950/70 hover:bg-indigo-900 border border-indigo-700/70 text-indigo-200 text-[10px] font-mono cursor-pointer disabled:opacity-50"
+                                                    >
+                                                      {loadingAttachmentKey === `${msg.id}:${att.id}` ? '...' : '👁️ View'}
+                                                    </button>
+                                                    <button
+                                                      type="button"
+                                                      disabled={loadingAttachmentKey === `dl:${msg.id}:${att.id}`}
+                                                      onClick={() => handleDownloadAttachment(msg.id, att)}
+                                                      className="px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-[10px] font-mono cursor-pointer disabled:opacity-50"
+                                                    >
+                                                      ⬇ Save
+                                                    </button>
+                                                  </div>
+                                                ))}
+                                              </div>
+                                            </div>
+                                          )}
+                                        </>
                                       )}
                                     </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {/* Attachment Preview Modal */}
+                            {attachmentPreview && (
+                              <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+                                <div className="w-full max-w-3xl rounded-2xl bg-zinc-950 border border-zinc-800 shadow-2xl p-5 space-y-4 max-h-[90vh] flex flex-col">
+                                  <div className="flex items-center justify-between gap-3 pb-3 border-b border-zinc-800">
+                                    <div className="min-w-0">
+                                      <h3 className="text-sm font-semibold text-zinc-100 truncate">
+                                        📎 {attachmentPreview.name}
+                                      </h3>
+                                      <span className="text-[10px] font-mono text-zinc-500">
+                                        {attachmentPreview.contentType}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <a
+                                        href={attachmentPreview.url}
+                                        download={attachmentPreview.name}
+                                        className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium"
+                                      >
+                                        ⬇ Download
+                                      </a>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          URL.revokeObjectURL(attachmentPreview.url);
+                                          setAttachmentPreview(null);
+                                        }}
+                                        className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs cursor-pointer"
+                                      >
+                                        ✕
+                                      </button>
+                                    </div>
                                   </div>
-                                  <span className="text-[11px] font-mono text-zinc-400 shrink-0">
-                                    {new Date(selectedCompanyMail.created_at).toLocaleString([], {
-                                      month: 'short',
-                                      day: 'numeric',
-                                      hour: 'numeric',
-                                      minute: '2-digit',
-                                    })}
-                                  </span>
-                                </div>
-                                <div className="sm:pl-11 text-[13px] text-zinc-200 whitespace-pre-wrap leading-relaxed font-sans">
-                                  {selectedCompanyMail.body || selectedCompanyMail.snippet || 'No email body available.'}
+                                  <div className="flex-1 min-h-0 overflow-auto rounded-lg bg-zinc-900/50 border border-zinc-800 flex items-center justify-center p-2">
+                                    {attachmentPreview.contentType.startsWith('image/') ? (
+                                      <img
+                                        src={attachmentPreview.url}
+                                        alt={attachmentPreview.name}
+                                        className="max-h-[70vh] object-contain rounded"
+                                      />
+                                    ) : attachmentPreview.contentType.includes('pdf') ||
+                                      attachmentPreview.contentType.startsWith('text/') ? (
+                                      <iframe
+                                        src={attachmentPreview.url}
+                                        title={attachmentPreview.name}
+                                        className="w-full h-[65vh] rounded bg-white"
+                                      />
+                                    ) : (
+                                      <div className="p-8 text-center space-y-2 text-xs text-zinc-400">
+                                        <p>Inline preview is unavailable for this file type.</p>
+                                        <a
+                                          href={attachmentPreview.url}
+                                          download={attachmentPreview.name}
+                                          className="inline-block px-4 py-2 rounded-lg bg-indigo-600 text-white font-medium"
+                                        >
+                                          Download {attachmentPreview.name}
+                                        </a>
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
                             )}
@@ -7752,6 +8617,97 @@ export default function DashboardPage() {
                               </div>
                             )}
 
+                            {/* AI Suggested Reply Draft Card (Suggestion only — never auto-sent) */}
+                            {!selectedCompanyMail.ai_generated_reply && !hiddenDraftIds[selectedCompanyMail.id] && (
+                              draftingMailId === selectedCompanyMail.id && !mailDrafts[selectedCompanyMail.id] ? (
+                                <div className="rounded-xl border border-indigo-800/50 bg-indigo-950/15 px-4 py-3 flex items-center justify-between gap-3">
+                                  <div className="flex items-center gap-2 text-xs font-mono text-indigo-300">
+                                    <div className="w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" />
+                                    <span>Drafting AI reply suggestion from email, notes &amp; policies...</span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setHiddenDraftIds((prev) => ({ ...prev, [selectedCompanyMail.id]: true }))}
+                                    className="text-zinc-500 hover:text-zinc-200 text-xs cursor-pointer"
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                              ) : mailDrafts[selectedCompanyMail.id] ? (
+                                <div className="rounded-xl border border-indigo-800/60 bg-indigo-950/20 p-4 space-y-3">
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className="text-[10px] font-mono uppercase tracking-wider text-indigo-300 font-semibold">
+                                        {draftingMailId === selectedCompanyMail.id
+                                          ? '⏳ Updating Tone...'
+                                          : '✨ AI Suggested Reply (Draft Only)'}
+                                      </span>
+                                      {mailDrafts[selectedCompanyMail.id].modelUsed && (
+                                        <span className="text-[10px] font-mono text-indigo-400/80">
+                                          ({mailDrafts[selectedCompanyMail.id].modelUsed})
+                                        </span>
+                                      )}
+                                      {mailDrafts[selectedCompanyMail.id].policySources &&
+                                        mailDrafts[selectedCompanyMail.id].policySources!.length > 0 && (
+                                          <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-800/60">
+                                            📚 {mailDrafts[selectedCompanyMail.id].policySources!.join(', ')}
+                                          </span>
+                                        )}
+                                    </div>
+                                    <div className="flex items-center gap-1 flex-wrap">
+                                      {(['professional', 'friendly', 'concise', 'apologetic'] as const).map((t) => (
+                                        <button
+                                          key={t}
+                                          type="button"
+                                          disabled={draftingMailId === selectedCompanyMail.id}
+                                          onClick={() =>
+                                            handleGenerateAiDraft(
+                                              selectedCompanyMail,
+                                              t,
+                                              mailDrafts[selectedCompanyMail.id].draft,
+                                              false
+                                            )
+                                          }
+                                          className={`px-2 py-0.5 rounded text-[10px] font-mono capitalize border transition-colors cursor-pointer disabled:opacity-50 ${
+                                            mailDrafts[selectedCompanyMail.id].tone === t
+                                              ? 'bg-indigo-600 text-white border-indigo-500'
+                                              : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                                          }`}
+                                        >
+                                          {t}
+                                        </button>
+                                      ))}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleUseSuggestedDraft(
+                                            selectedCompanyMail,
+                                            mailDrafts[selectedCompanyMail.id].draft
+                                          )
+                                        }
+                                        className="ml-1 px-2.5 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-semibold cursor-pointer"
+                                      >
+                                        Use This Draft →
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setHiddenDraftIds((prev) => ({ ...prev, [selectedCompanyMail.id]: true }))
+                                        }
+                                        title="Dismiss AI draft suggestion"
+                                        className="px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 border border-zinc-700 text-[10px] font-mono cursor-pointer"
+                                      >
+                                        ✕
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <div className="text-xs text-indigo-100 whitespace-pre-wrap leading-relaxed font-sans">
+                                    {mailDrafts[selectedCompanyMail.id].draft}
+                                  </div>
+                                </div>
+                              ) : null
+                            )}
+
                             {/* Internal Team Notes & Comments */}
                             {selectedMailNotes.length > 0 && (
                               <div className="space-y-2 pt-2 border-t border-zinc-800/80">
@@ -7803,10 +8759,44 @@ export default function DashboardPage() {
                         <div className="pt-3 border-t border-zinc-800/80 space-y-2.5 shrink-0">
                           {replyComposerOpen && (
                             <form onSubmit={handleSendMailReply} className="p-3.5 rounded-xl bg-zinc-900/80 border border-indigo-800/60 space-y-2.5 text-xs">
-                              <div className="flex items-center justify-between">
-                                <span className="text-[11px] font-mono uppercase tracking-wider text-indigo-300 font-semibold">
-                                  Reply to Email
-                                </span>
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-[11px] font-mono uppercase tracking-wider text-indigo-300 font-semibold">
+                                    Reply to Email
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={draftingMailId === selectedCompanyMail.id}
+                                    onClick={() =>
+                                      handleGenerateAiDraft(selectedCompanyMail, draftTone, replyBodyInput, true)
+                                    }
+                                    className="px-2.5 py-0.5 rounded-md bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-700/70 text-indigo-200 text-[11px] font-mono transition-colors cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                                  >
+                                    <span>
+                                      {draftingMailId === selectedCompanyMail.id ? '⏳ Drafting...' : '✨ AI Draft Reply'}
+                                    </span>
+                                  </button>
+                                  <div className="flex items-center gap-1">
+                                    {(['professional', 'friendly', 'concise', 'apologetic'] as const).map((t) => (
+                                      <button
+                                        key={t}
+                                        type="button"
+                                        disabled={draftingMailId === selectedCompanyMail.id}
+                                        onClick={() =>
+                                          handleGenerateAiDraft(selectedCompanyMail, t, replyBodyInput, true)
+                                        }
+                                        title={`Rewrite or draft in ${t} tone`}
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono capitalize border transition-colors cursor-pointer disabled:opacity-50 ${
+                                          draftTone === t
+                                            ? 'bg-indigo-600 text-white border-indigo-500'
+                                            : 'bg-zinc-950 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                                        }`}
+                                      >
+                                        {t}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
                                 <button
                                   type="button"
                                   onClick={() => setReplyComposerOpen(false)}
@@ -11918,6 +12908,218 @@ export default function DashboardPage() {
                         {deletingCronJob ? 'Deleting...' : 'Delete'}
                       </button>
                     </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* =========================================================================
+              VIEW: OWNER-ONLY WEBHOOK DELIVERY MONITOR & ACTIVITY AUDIT LOG
+             ========================================================================= */}
+          {currentSection === 'audit-logs' && currentCompanyRole === 'owner' && (
+            <div className="space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800/80">
+                <div>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h1 className="text-lg font-semibold text-zinc-100">Webhook Delivery Monitor &amp; Activity Audit Log</h1>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/70">
+                      OWNER ONLY
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    Inspect incoming Unipile webhooks, AI classification &amp; reply executions, and team member actions with one-click retry for failed deliveries.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => loadAuditLogsData()}
+                  disabled={loadingAuditLogs}
+                  className="px-3 py-2 rounded-lg border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <IconRefresh className={`w-3.5 h-3.5 ${loadingAuditLogs ? 'animate-spin' : ''}`} />
+                  <span>Refresh Logs</span>
+                </button>
+              </div>
+
+              {/* Filters Bar */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                  {(
+                    [
+                      { id: 'all', label: 'All Events' },
+                      { id: 'webhook', label: 'Unipile Webhooks' },
+                      { id: 'ai_execution', label: 'AI Executions' },
+                      { id: 'team_action', label: 'Team Actions' },
+                    ] as const
+                  ).map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => {
+                        setAuditCategoryFilter(cat.id);
+                        loadAuditLogsData(company?.id, token || undefined, { category: cat.id });
+                      }}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                        auditCategoryFilter === cat.id
+                          ? 'bg-indigo-600 text-white border-indigo-500'
+                          : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <select
+                    value={auditStatusFilter}
+                    onChange={(e) => {
+                      const next = e.target.value as any;
+                      setAuditStatusFilter(next);
+                      loadAuditLogsData(company?.id, token || undefined, { status: next });
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-200 focus:outline-none"
+                  >
+                    <option value="all">All Statuses</option>
+                    <option value="success">Success</option>
+                    <option value="failed">Failed</option>
+                    <option value="ignored">Ignored</option>
+                  </select>
+                  <input
+                    type="text"
+                    placeholder="Search logs..."
+                    value={auditSearchQuery}
+                    onChange={(e) => setAuditSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') loadAuditLogsData();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Logs List */}
+              {loadingAuditLogs ? (
+                <div className="p-12 text-center text-xs font-mono text-zinc-500 animate-pulse">
+                  Loading webhook &amp; activity audit logs...
+                </div>
+              ) : auditLogs.length === 0 ? (
+                <div className="p-10 rounded-2xl bg-zinc-900/30 border border-dashed border-zinc-800 text-center space-y-2 max-w-xl mx-auto">
+                  <h3 className="text-sm font-semibold text-zinc-200">No Audit Logs Recorded Yet</h3>
+                  <p className="text-xs text-zinc-400">
+                    Incoming Unipile webhooks, AI classifications/replies, and team actions (assignments, status changes, role updates, reply sends) will appear here automatically.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {auditLogs.map((log) => (
+                    <div
+                      key={log.id}
+                      className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800/80 hover:border-zinc-700/80 transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                              log.status === 'success'
+                                ? 'bg-emerald-950/60 text-emerald-400 border-emerald-800/70'
+                                : log.status === 'failed'
+                                ? 'bg-rose-950/60 text-rose-400 border-rose-800/70'
+                                : 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                            }`}
+                          >
+                            {log.status.toUpperCase()}
+                          </span>
+                          <span
+                            className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                              log.category === 'webhook'
+                                ? 'bg-sky-950/60 text-sky-300 border-sky-800/70'
+                                : log.category === 'ai_execution'
+                                ? 'bg-indigo-950/60 text-indigo-300 border-indigo-800/70'
+                                : 'bg-amber-950/60 text-amber-300 border-amber-800/70'
+                            }`}
+                          >
+                            {log.category === 'webhook'
+                              ? 'WEBHOOK'
+                              : log.category === 'ai_execution'
+                              ? 'AI EXECUTION'
+                              : 'TEAM ACTION'}
+                          </span>
+                          <span className="text-[11px] font-mono text-zinc-300">{log.action}</span>
+                          {log.retry_count > 0 && (
+                            <span className="text-[10px] font-mono text-zinc-500">
+                              (retried {log.retry_count}x)
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-zinc-100">{log.summary}</p>
+                        <div className="text-[11px] font-mono text-zinc-500 flex items-center gap-3 flex-wrap">
+                          <span>{new Date(log.created_at).toLocaleString()}</span>
+                          {(log.actor_name || log.actor_email) && (
+                            <span>
+                              Actor: {log.actor_name || log.actor_email}
+                              {log.actor_role ? ` (${log.actor_role})` : ''}
+                            </span>
+                          )}
+                        </div>
+                        {log.error_message && (
+                          <div className="p-2 rounded-lg bg-rose-950/40 border border-rose-900/70 text-[11px] font-mono text-rose-300 mt-1">
+                            {log.error_message}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {log.payload && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedAuditLogPayload(log)}
+                            className="px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-950 hover:bg-zinc-800 text-zinc-200 text-xs font-mono cursor-pointer"
+                          >
+                            Inspect Payload
+                          </button>
+                        )}
+                        {(log.status === 'failed' || log.retryable) && log.payload && (
+                          <button
+                            type="button"
+                            disabled={retryingAuditLogId === log.id}
+                            onClick={() => handleRetryAuditLog(log)}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
+                          >
+                            {retryingAuditLogId === log.id ? 'Retrying...' : '↻ Retry'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Payload Inspection Modal */}
+              {selectedAuditLogPayload && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+                  <div className="w-full max-w-2xl rounded-2xl bg-zinc-950 border border-zinc-800 shadow-2xl p-6 space-y-4 max-h-[85vh] flex flex-col">
+                    <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+                      <div>
+                        <h3 className="text-sm font-semibold text-zinc-100">
+                          Payload Inspection — {selectedAuditLogPayload.action}
+                        </h3>
+                        <p className="text-[11px] font-mono text-zinc-500">
+                          {new Date(selectedAuditLogPayload.created_at).toLocaleString()}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAuditLogPayload(null)}
+                        className="text-zinc-400 hover:text-zinc-100 text-sm px-2 py-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    <pre className="flex-1 overflow-auto p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 text-[11px] font-mono text-zinc-200 whitespace-pre-wrap break-all">
+                      {JSON.stringify(selectedAuditLogPayload.payload, null, 2)}
+                    </pre>
                   </div>
                 </div>
               )}
