@@ -52,6 +52,7 @@ import {
   createChatbotKey,
   deleteChatbotKey,
   queryChatbot,
+  escalateChatbotHandoff,
   getUnipileSettings,
   saveUnipileSettings,
   saveEmailPrompt,
@@ -144,6 +145,12 @@ import {
   fetchCompanyAnalytics,
   fetchCompanyAuditLogs,
   retryCompanyAuditLog,
+  fetchReplyTemplates,
+  createReplyTemplate,
+  updateReplyTemplate,
+  deleteReplyTemplate,
+  applyEmailMacro,
+  ReplyTemplateItem,
   InboxPresenceViewer,
   CompanyAnalyticsData,
   EmailAttachmentItem,
@@ -918,6 +925,23 @@ export default function DashboardPage() {
   const [replyAttachments, setReplyAttachments] = useState<File[]>([]);
   const [sendingMailReply, setSendingMailReply] = useState(false);
   const replyFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [replyTemplates, setReplyTemplates] = useState<ReplyTemplateItem[]>([]);
+  const [loadingReplyTemplates, setLoadingReplyTemplates] = useState(false);
+  const [templatesDropdownOpen, setTemplatesDropdownOpen] = useState(false);
+  const [showTemplatesModal, setShowTemplatesModal] = useState(false);
+  const [editingTemplate, setEditingTemplate] = useState<ReplyTemplateItem | null>(null);
+  const [templateForm, setTemplateForm] = useState({
+    title: '',
+    shortcut: '',
+    body: '',
+    is_macro: false,
+    macro_tag: '',
+    macro_assign_to: '',
+    macro_resolve: true,
+  });
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [applyingMacroId, setApplyingMacroId] = useState<string | null>(null);
+  const templateBodyRef = useRef<HTMLTextAreaElement | null>(null);
   const [mailSummaries, setMailSummaries] = useState<Record<string, { text: string; modelUsed?: string }>>({});
   const [hiddenSummaryIds, setHiddenSummaryIds] = useState<Record<string, boolean>>({});
   const [summarizingMailId, setSummarizingMailId] = useState<string | null>(null);
@@ -970,13 +994,22 @@ export default function DashboardPage() {
   const [chatbotKeyFeedback, setChatbotKeyFeedback] = useState<{ text: string; error?: boolean } | null>(null);
   const [selectedEmbedKey, setSelectedEmbedKey] = useState<string>('');
   const [chatInput, setChatInput] = useState('');
-  const [chatMessages, setChatMessages] = useState<Array<{ role: 'user' | 'assistant'; text: string; sources?: any[] }>>([
+  const [chatMessages, setChatMessages] = useState<Array<{ role: 'user' | 'assistant'; text: string; sources?: any[]; needsHandoff?: boolean }>>([
     {
       role: 'assistant',
       text: 'Hello! I am your AI company assistant. I read your uploaded policy documents from Pinecone and answer customer queries based on them. Ask me anything!',
     },
   ]);
   const [chatLoading, setChatLoading] = useState(false);
+  const [showChatHandoffModal, setShowChatHandoffModal] = useState(false);
+  const [chatHandoffForm, setChatHandoffForm] = useState({
+    visitor_name: '',
+    visitor_email: '',
+    subject: '',
+    team_id: '',
+  });
+  const [chatHandoffReason, setChatHandoffReason] = useState<'visitor_requested' | 'ai_unanswered'>('visitor_requested');
+  const [escalatingChat, setEscalatingChat] = useState(false);
   const [chatbotKeyToDelete, setChatbotKeyToDelete] = useState<{ id: string; name: string } | null>(null);
   const [deletingChatbotKey, setDeletingChatbotKey] = useState(false);
   const [showRegenKeyModal, setShowRegenKeyModal] = useState(false);
@@ -2219,6 +2252,215 @@ export default function DashboardPage() {
       }
     };
   }, []);
+
+  const loadReplyTemplates = async (companyId: string, authToken: string) => {
+    setLoadingReplyTemplates(true);
+    try {
+      const res = await fetchReplyTemplates(companyId, authToken);
+      if (res.success && res.templates) {
+        setReplyTemplates(res.templates);
+      }
+    } finally {
+      setLoadingReplyTemplates(false);
+    }
+  };
+
+  useEffect(() => {
+    if (company?.id && token) {
+      loadReplyTemplates(company.id, token);
+    }
+  }, [company?.id, token]);
+
+  const resolveTemplatePlaceholdersClient = (text: string, mail: CompanyMailItem) => {
+    const customerEmail = mail.from_email || '';
+    const customerName =
+      mail.from_name ||
+      (customerEmail ? customerEmail.split('@')[0].replace(/[._-]+/g, ' ') : 'there');
+    const vars: Record<string, string> = {
+      customer_name: customerName,
+      customer_email: customerEmail,
+      company_name: company?.name || '',
+      agent_name: user?.name || user?.email?.split('@')[0] || 'Support Team',
+      subject: mail.subject || '',
+      team_name: mail.team_name || '',
+    };
+    return String(text || '').replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, key) => {
+      const k = String(key).toLowerCase();
+      return Object.prototype.hasOwnProperty.call(vars, k) ? vars[k] : match;
+    });
+  };
+
+  const handleOpenNewTemplateModal = () => {
+    setEditingTemplate(null);
+    setTemplateForm({
+      title: '',
+      shortcut: '',
+      body: '',
+      is_macro: false,
+      macro_tag: '',
+      macro_assign_to: '',
+      macro_resolve: true,
+    });
+    setShowTemplatesModal(true);
+  };
+
+  const handleEditTemplate = (tpl: ReplyTemplateItem) => {
+    setEditingTemplate(tpl);
+    setTemplateForm({
+      title: tpl.title,
+      shortcut: tpl.shortcut || '',
+      body: tpl.body,
+      is_macro: tpl.is_macro,
+      macro_tag: tpl.macro_tag || '',
+      macro_assign_to: tpl.macro_assign_to || '',
+      macro_resolve: tpl.macro_resolve,
+    });
+    setShowTemplatesModal(true);
+  };
+
+  const handleInsertPlaceholderChip = (placeholder: string) => {
+    const el = templateBodyRef.current;
+    if (!el) {
+      setTemplateForm((f) => ({ ...f, body: `${f.body}${placeholder}` }));
+      return;
+    }
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? el.value.length;
+    const next = el.value.slice(0, start) + placeholder + el.value.slice(end);
+    setTemplateForm((f) => ({ ...f, body: next }));
+    setTimeout(() => {
+      el.focus();
+      el.setSelectionRange(start + placeholder.length, start + placeholder.length);
+    }, 0);
+  };
+
+  const handleSaveTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !company) return;
+    if (!templateForm.title.trim() || !templateForm.body.trim()) {
+      toast.error('Title and reply body are required.');
+      return;
+    }
+    setSavingTemplate(true);
+    try {
+      const payload = {
+        title: templateForm.title.trim(),
+        shortcut: templateForm.shortcut.trim() || undefined,
+        body: templateForm.body.trim(),
+        is_macro: templateForm.is_macro,
+        macro_tag: templateForm.is_macro ? templateForm.macro_tag.trim() || undefined : undefined,
+        macro_assign_to: templateForm.is_macro ? templateForm.macro_assign_to || null : null,
+        macro_resolve: templateForm.is_macro ? templateForm.macro_resolve : false,
+      };
+      const res = editingTemplate
+        ? await updateReplyTemplate(company.id, editingTemplate.id, payload, token)
+        : await createReplyTemplate(company.id, payload, token);
+
+      if (res.success && res.template) {
+        if (editingTemplate) {
+          setReplyTemplates((prev) =>
+            prev.map((t) => (t.id === editingTemplate.id ? res.template! : t))
+          );
+        } else {
+          setReplyTemplates((prev) => [res.template!, ...prev]);
+        }
+        setEditingTemplate(null);
+        setTemplateForm({
+          title: '',
+          shortcut: '',
+          body: '',
+          is_macro: false,
+          macro_tag: '',
+          macro_assign_to: '',
+          macro_resolve: true,
+        });
+        toast.success(res.message || 'Saved successfully.');
+      } else {
+        toast.error(res.error || 'Failed to save template.');
+      }
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
+  const handleDeleteTemplate = async (tpl: ReplyTemplateItem) => {
+    if (!token || !company) return;
+    const res = await deleteReplyTemplate(company.id, tpl.id, token);
+    if (res.success) {
+      setReplyTemplates((prev) => prev.filter((t) => t.id !== tpl.id));
+      if (editingTemplate?.id === tpl.id) {
+        setEditingTemplate(null);
+      }
+      toast.success(res.message || 'Deleted.');
+    } else {
+      toast.error(res.error || 'Failed to delete.');
+    }
+  };
+
+  const handleApplyTemplateOrMacro = async (tpl: ReplyTemplateItem, mail: CompanyMailItem) => {
+    setTemplatesDropdownOpen(false);
+    if (!tpl.is_macro) {
+      const rendered = resolveTemplatePlaceholdersClient(tpl.body, mail);
+      setReplyBodyInput((prev) => (prev.trim() ? `${prev}\n\n${rendered}` : rendered));
+      setReplyComposerOpen(true);
+      toast.success(`Inserted template "${tpl.title}"`);
+      return;
+    }
+
+    if (!token || !company) return;
+    setApplyingMacroId(tpl.id);
+    try {
+      const res = await applyEmailMacro(company.id, mail.id, tpl.id, token);
+      if (res.success) {
+        const rendered = res.rendered_body || resolveTemplatePlaceholdersClient(tpl.body, mail);
+        setReplyBodyInput(rendered);
+        setReplyComposerOpen(true);
+        setCompanyMails((prev) =>
+          prev.map((m) =>
+            m.id === mail.id
+              ? {
+                  ...m,
+                  tag: res.tag !== undefined ? res.tag : m.tag,
+                  assigned_to: res.assigned_to !== undefined ? res.assigned_to : m.assigned_to,
+                  assigned_to_name:
+                    res.assigned_to === null
+                      ? null
+                      : res.assigned_to_name ?? m.assigned_to_name,
+                  assigned_to_email:
+                    res.assigned_to === null
+                      ? null
+                      : res.assigned_to_email ?? m.assigned_to_email,
+                  inbox_state: (res.inbox_state as any) ?? m.inbox_state,
+                }
+              : m
+          )
+        );
+        setSelectedCompanyMail((prev) =>
+          prev && prev.id === mail.id
+            ? {
+                ...prev,
+                tag: res.tag !== undefined ? res.tag : prev.tag,
+                assigned_to: res.assigned_to !== undefined ? res.assigned_to : prev.assigned_to,
+                assigned_to_name:
+                  res.assigned_to === null
+                    ? null
+                    : res.assigned_to_name ?? prev.assigned_to_name,
+                assigned_to_email:
+                  res.assigned_to === null
+                    ? null
+                    : res.assigned_to_email ?? prev.assigned_to_email,
+                inbox_state: (res.inbox_state as any) ?? prev.inbox_state,
+              }
+            : prev
+        );
+        toast.success(res.message || `Macro "${tpl.title}" applied.`);
+      } else {
+        toast.error(res.error || 'Failed to apply macro.');
+      }
+    } finally {
+      setApplyingMacroId(null);
+    }
+  };
 
   const handleAddMailNote = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -3593,21 +3835,80 @@ export default function DashboardPage() {
       if (res.success && res.response) {
         setChatMessages((prev) => [
           ...prev,
-          { role: 'assistant', text: res.response!, sources: res.sources },
+          { role: 'assistant', text: res.response!, sources: res.sources, needsHandoff: Boolean(res.needsHandoff) },
         ]);
       } else {
         setChatMessages((prev) => [
           ...prev,
-          { role: 'assistant', text: res.error || 'Failed to retrieve response from AI.' },
+          { role: 'assistant', text: res.error || 'Failed to retrieve response from AI.', needsHandoff: true },
         ]);
       }
     } catch (err: any) {
       setChatMessages((prev) => [
         ...prev,
-        { role: 'assistant', text: 'Error connecting to chatbot server.' },
+        { role: 'assistant', text: 'Error connecting to chatbot server.', needsHandoff: true },
       ]);
     } finally {
       setChatLoading(false);
+    }
+  };
+
+  const handleOpenChatHandoff = (reason: 'visitor_requested' | 'ai_unanswered' = 'visitor_requested') => {
+    setChatHandoffReason(reason);
+    setChatHandoffForm({
+      visitor_name: user?.name || '',
+      visitor_email: user?.email || '',
+      subject: '',
+      team_id: '',
+    });
+    setShowChatHandoffModal(true);
+  };
+
+  const handleSubmitChatHandoff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const activeKey = selectedEmbedKey || company?.api_key;
+    if (!activeKey) {
+      toast.error('No active chatbot API key selected.');
+      return;
+    }
+    if (!chatHandoffForm.visitor_email.trim()) {
+      toast.error('Visitor email is required.');
+      return;
+    }
+    setEscalatingChat(true);
+    try {
+      const selectedPol = selectedTesterPolicyId !== 'all'
+        ? policies.find((p) => p.id === selectedTesterPolicyId)?.title || null
+        : null;
+      const res = await escalateChatbotHandoff(activeKey, {
+        visitor_name: chatHandoffForm.visitor_name.trim() || 'Website Visitor',
+        visitor_email: chatHandoffForm.visitor_email.trim(),
+        subject: chatHandoffForm.subject.trim() || undefined,
+        transcript: chatMessages.map((m) => ({ role: m.role, text: m.text })),
+        reason: chatHandoffReason,
+        team_id: chatHandoffForm.team_id || null,
+        policy_title: selectedPol,
+      });
+      if (res.success) {
+        setShowChatHandoffModal(false);
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            text: `✓ Escalated to ${res.teamName ? `${res.teamName} Team Inbox` : 'Team Inbox'}. A human agent will follow up at ${chatHandoffForm.visitor_email.trim()}.`,
+          },
+        ]);
+        toast.success(res.message || 'Chat transcript converted into a Team Inbox ticket.');
+        if (company && token) {
+          loadMembersAndTeams(company.id, token);
+        }
+      } else {
+        toast.error(res.error || 'Failed to escalate chat to Team Inbox.');
+      }
+    } catch {
+      toast.error('Network error while escalating chat.');
+    } finally {
+      setEscalatingChat(false);
     }
   };
 
@@ -7689,6 +7990,21 @@ export default function DashboardPage() {
 
                 {company && (
                   <div className="flex items-center gap-2 shrink-0">
+                    {canManageCompany && (
+                      <button
+                        type="button"
+                        onClick={handleOpenNewTemplateModal}
+                        className="h-8 px-3 rounded-lg bg-indigo-950/60 border border-indigo-800/70 hover:bg-indigo-900/70 text-indigo-200 text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                        title="Create & manage quick-reply templates and one-click macros"
+                      >
+                        <span>⚡ Templates &amp; Macros</span>
+                        {replyTemplates.length > 0 && (
+                          <span className="text-[10px] font-mono px-1.5 rounded-full bg-indigo-900/80 text-indigo-200">
+                            {replyTemplates.length}
+                          </span>
+                        )}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => { if (token && company) loadMembersAndTeams(company.id, token); }}
@@ -8776,6 +9092,98 @@ export default function DashboardPage() {
                                       {draftingMailId === selectedCompanyMail.id ? '⏳ Drafting...' : '✨ AI Draft Reply'}
                                     </span>
                                   </button>
+
+                                  {/* Quick-Reply Templates & One-Click Macros Dropdown */}
+                                  <div className="relative">
+                                    <button
+                                      type="button"
+                                      disabled={applyingMacroId !== null}
+                                      onClick={() => setTemplatesDropdownOpen((prev) => !prev)}
+                                      className="px-2.5 py-0.5 rounded-md bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-[11px] font-mono transition-colors cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                                      title="Insert a quick-reply template or run a one-click macro"
+                                    >
+                                      <span>{applyingMacroId ? '⏳ Running...' : '⚡ Templates'}</span>
+                                      <IconChevronDown className="w-3 h-3 text-zinc-400" />
+                                    </button>
+
+                                    {templatesDropdownOpen && (
+                                      <>
+                                        <div
+                                          className="fixed inset-0 z-40"
+                                          onClick={() => setTemplatesDropdownOpen(false)}
+                                        />
+                                        <div className="absolute left-0 mt-1.5 w-72 rounded-xl bg-zinc-950 border border-zinc-800 shadow-2xl z-50 p-1.5 space-y-1">
+                                          <div className="px-2 py-1 flex items-center justify-between border-b border-zinc-800/80">
+                                            <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+                                              Templates &amp; Macros
+                                            </span>
+                                            {canManageCompany && (
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setTemplatesDropdownOpen(false);
+                                                  handleOpenNewTemplateModal();
+                                                }}
+                                                className="text-[10px] font-mono text-indigo-400 hover:text-indigo-300 cursor-pointer"
+                                              >
+                                                + Manage
+                                              </button>
+                                            )}
+                                          </div>
+                                          {replyTemplates.length === 0 ? (
+                                            <div className="px-2.5 py-3 text-[11px] text-zinc-500 text-center">
+                                              No templates yet.
+                                              {canManageCompany && ' Click "+ Manage" to create one.'}
+                                            </div>
+                                          ) : (
+                                            <div className="max-h-60 overflow-y-auto space-y-0.5">
+                                              {replyTemplates.map((tpl) => (
+                                                <button
+                                                  key={tpl.id}
+                                                  type="button"
+                                                  onClick={() => handleApplyTemplateOrMacro(tpl, selectedCompanyMail)}
+                                                  className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-zinc-900 transition-colors cursor-pointer space-y-1"
+                                                >
+                                                  <div className="flex items-center justify-between gap-2">
+                                                    <span className="text-xs font-medium text-zinc-200 truncate">
+                                                      {tpl.is_macro ? '⚡ ' : ''}{tpl.title}
+                                                    </span>
+                                                    {tpl.shortcut && (
+                                                      <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 shrink-0">
+                                                        {tpl.shortcut}
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                  <p className="text-[10px] text-zinc-500 truncate">
+                                                    {tpl.body}
+                                                  </p>
+                                                  {tpl.is_macro && (
+                                                    <div className="flex items-center gap-1 flex-wrap">
+                                                      {tpl.macro_tag && (
+                                                        <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-violet-950/70 text-violet-300 border border-violet-800/60">
+                                                          Tag: {tpl.macro_tag}
+                                                        </span>
+                                                      )}
+                                                      {tpl.macro_assign_to_name && (
+                                                        <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-sky-950/70 text-sky-300 border border-sky-800/60">
+                                                          Assign: {tpl.macro_assign_to_name}
+                                                        </span>
+                                                      )}
+                                                      {tpl.macro_resolve && (
+                                                        <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-emerald-950/70 text-emerald-300 border border-emerald-800/60">
+                                                          Resolve
+                                                        </span>
+                                                      )}
+                                                    </div>
+                                                  )}
+                                                </button>
+                                              ))}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </>
+                                    )}
+                                  </div>
                                   <div className="flex items-center gap-1">
                                     {(['professional', 'friendly', 'concise', 'apologetic'] as const).map((t) => (
                                       <button
@@ -9000,6 +9408,293 @@ export default function DashboardPage() {
                 </div>
                 );
               })()}
+
+              {/* MODAL: Quick-Reply Templates & One-Click Macros Manager */}
+              {showTemplatesModal && canManageCompany && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+                  <div className="w-full max-w-3xl bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-5 my-8">
+                    <div className="flex items-start justify-between gap-4 pb-3 border-b border-zinc-800">
+                      <div>
+                        <h2 className="text-base font-semibold text-zinc-100">
+                          Quick-Reply Templates &amp; One-Click Macros
+                        </h2>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          Create reusable replies with dynamic placeholders and optional one-click actions (tag, assign, resolve).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowTemplatesModal(false);
+                          setEditingTemplate(null);
+                        }}
+                        className="text-zinc-400 hover:text-white text-sm cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                      {/* Create / Edit Form */}
+                      <form onSubmit={handleSaveTemplate} className="space-y-3 text-xs">
+                        <div className="text-[10px] font-mono uppercase tracking-wider text-indigo-300 font-semibold">
+                          {editingTemplate ? `Editing: ${editingTemplate.title}` : 'Create New Template or Macro'}
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                          <div className="col-span-2">
+                            <label className="block text-[10px] font-mono text-zinc-400 mb-1">
+                              Title *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              placeholder="e.g. Refund Confirmed"
+                              value={templateForm.title}
+                              onChange={(e) => setTemplateForm((f) => ({ ...f, title: e.target.value }))}
+                              className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-mono text-zinc-400 mb-1">
+                              Shortcut
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="/refund"
+                              value={templateForm.shortcut}
+                              onChange={(e) => setTemplateForm((f) => ({ ...f, shortcut: e.target.value }))}
+                              className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 font-mono focus:border-indigo-500 focus:outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-[10px] font-mono text-zinc-400">
+                              Reply Body *
+                            </label>
+                            <span className="text-[10px] font-mono text-zinc-500">
+                              Click chip to insert
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 flex-wrap mb-1.5">
+                            {[
+                              '{{customer_name}}',
+                              '{{company_name}}',
+                              '{{agent_name}}',
+                              '{{customer_email}}',
+                              '{{subject}}',
+                              '{{team_name}}',
+                            ].map((chip) => (
+                              <button
+                                key={chip}
+                                type="button"
+                                onClick={() => handleInsertPlaceholderChip(chip)}
+                                className="px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-indigo-950/60 border border-zinc-800 hover:border-indigo-700/60 text-[10px] font-mono text-indigo-300 cursor-pointer"
+                              >
+                                {chip}
+                              </button>
+                            ))}
+                          </div>
+                          <textarea
+                            ref={templateBodyRef}
+                            rows={4}
+                            required
+                            placeholder={`Hi {{customer_name}},\n\nThanks for contacting {{company_name}}! We've resolved your request.`}
+                            value={templateForm.body}
+                            onChange={(e) => setTemplateForm((f) => ({ ...f, body: e.target.value }))}
+                            className="w-full p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                          />
+                        </div>
+
+                        <label className="flex items-center gap-2 p-2.5 rounded-lg bg-zinc-900/70 border border-zinc-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={templateForm.is_macro}
+                            onChange={(e) => setTemplateForm((f) => ({ ...f, is_macro: e.target.checked }))}
+                            className="accent-indigo-500"
+                          />
+                          <div>
+                            <div className="text-xs font-medium text-zinc-200">
+                              ⚡ Enable as One-Click Macro
+                            </div>
+                            <div className="text-[10px] text-zinc-500">
+                              Simultaneously insert reply, apply tag, assign member, and resolve
+                            </div>
+                          </div>
+                        </label>
+
+                        {templateForm.is_macro && (
+                          <div className="p-3 rounded-lg bg-indigo-950/20 border border-indigo-800/50 space-y-2.5">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-mono text-zinc-400 mb-1">
+                                  Apply Tag
+                                </label>
+                                <input
+                                  type="text"
+                                  placeholder="e.g. Refund, VIP, Billing"
+                                  value={templateForm.macro_tag}
+                                  onChange={(e) => setTemplateForm((f) => ({ ...f, macro_tag: e.target.value }))}
+                                  className="w-full px-2.5 py-1.5 rounded-md bg-zinc-950 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-mono text-zinc-400 mb-1">
+                                  Assign Team Member
+                                </label>
+                                <select
+                                  value={templateForm.macro_assign_to}
+                                  onChange={(e) => setTemplateForm((f) => ({ ...f, macro_assign_to: e.target.value }))}
+                                  className="w-full px-2.5 py-1.5 rounded-md bg-zinc-950 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none cursor-pointer"
+                                >
+                                  <option value="">Keep current assignee</option>
+                                  {companyMembers.map((m) => (
+                                    <option key={m.id} value={m.id}>
+                                      {m.name || m.email.split('@')[0]} ({m.role})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                            <label className="flex items-center gap-2 text-[11px] text-emerald-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={templateForm.macro_resolve}
+                                onChange={(e) => setTemplateForm((f) => ({ ...f, macro_resolve: e.target.checked }))}
+                                className="accent-emerald-500"
+                              />
+                              <span>Mark conversation as Resolved automatically</span>
+                            </label>
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-end gap-2 pt-2">
+                          {editingTemplate && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingTemplate(null);
+                                setTemplateForm({
+                                  title: '',
+                                  shortcut: '',
+                                  body: '',
+                                  is_macro: false,
+                                  macro_tag: '',
+                                  macro_assign_to: '',
+                                  macro_resolve: true,
+                                });
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 cursor-pointer"
+                            >
+                              Cancel Edit
+                            </button>
+                          )}
+                          <button
+                            type="submit"
+                            disabled={savingTemplate}
+                            className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                          >
+                            {savingTemplate
+                              ? 'Saving...'
+                              : editingTemplate
+                              ? 'Update'
+                              : templateForm.is_macro
+                              ? 'Create Macro'
+                              : 'Create Template'}
+                          </button>
+                        </div>
+                      </form>
+
+                      {/* Existing Templates & Macros List */}
+                      <div className="space-y-2.5 flex flex-col min-h-0">
+                        <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-400 font-semibold">
+                          Saved ({replyTemplates.length})
+                        </div>
+                        {loadingReplyTemplates ? (
+                          <div className="text-xs font-mono text-zinc-500 py-8 text-center">
+                            Loading...
+                          </div>
+                        ) : replyTemplates.length === 0 ? (
+                          <div className="p-6 rounded-xl bg-zinc-900/40 border border-dashed border-zinc-800 text-center text-xs text-zinc-500">
+                            No templates or macros yet. Create your first one on the left!
+                          </div>
+                        ) : (
+                          <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                            {replyTemplates.map((tpl) => (
+                              <div
+                                key={tpl.id}
+                                className="p-3 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-1.5 text-xs"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                                    <span className="font-semibold text-zinc-100 truncate">
+                                      {tpl.is_macro ? '⚡ ' : ''}{tpl.title}
+                                    </span>
+                                    <span
+                                      className={`text-[9px] font-mono px-1.5 py-0.2 rounded border uppercase ${
+                                        tpl.is_macro
+                                          ? 'bg-indigo-950/70 text-indigo-300 border-indigo-800/60'
+                                          : 'bg-zinc-950 text-zinc-400 border-zinc-800'
+                                      }`}
+                                    >
+                                      {tpl.is_macro ? 'Macro' : 'Template'}
+                                    </span>
+                                    {tpl.shortcut && (
+                                      <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-zinc-950 text-zinc-400 border border-zinc-800">
+                                        {tpl.shortcut}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleEditTemplate(tpl)}
+                                      className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[10px] cursor-pointer"
+                                    >
+                                      Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteTemplate(tpl)}
+                                      className="px-2 py-0.5 rounded bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 text-[10px] cursor-pointer"
+                                    >
+                                      Delete
+                                    </button>
+                                  </div>
+                                </div>
+                                <p className="text-[11px] text-zinc-400 line-clamp-2 whitespace-pre-wrap">
+                                  {tpl.body}
+                                </p>
+                                {tpl.is_macro && (
+                                  <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                                    {tpl.macro_tag && (
+                                      <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-violet-950/60 text-violet-300 border border-violet-800/60">
+                                        🏷 {tpl.macro_tag}
+                                      </span>
+                                    )}
+                                    {tpl.macro_assign_to_name && (
+                                      <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-sky-950/60 text-sky-300 border border-sky-800/60">
+                                        👤 {tpl.macro_assign_to_name}
+                                      </span>
+                                    )}
+                                    {tpl.macro_resolve && (
+                                      <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-800/60">
+                                        ✓ Resolve
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -9822,8 +10517,16 @@ export default function DashboardPage() {
                           </p>
                         </div>
 
-                        {/* Tester Scope Switcher */}
+                        {/* Tester Scope Switcher & Human Handoff */}
                         <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenChatHandoff('visitor_requested')}
+                            className="h-7 px-2.5 rounded-md bg-indigo-950/60 hover:bg-indigo-900/70 border border-indigo-700/60 text-indigo-200 text-[11px] font-medium transition-colors cursor-pointer"
+                            title="Convert this chat transcript into an open Team Inbox ticket"
+                          >
+                            Talk to a Human
+                          </button>
                           <select
                             value={selectedTesterPolicyId}
                             onChange={(e) => {
@@ -9884,6 +10587,20 @@ export default function DashboardPage() {
                                       {s.title || s.file_name}
                                     </span>
                                   ))}
+                                </div>
+                              )}
+                              {msg.role === 'assistant' && msg.needsHandoff && (
+                                <div className="mt-2.5 pt-2 border-t border-zinc-800/80 flex items-center justify-between gap-2">
+                                  <span className="text-[10px] text-amber-300/90 font-mono">
+                                    AI could not fully answer this
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenChatHandoff('ai_unanswered')}
+                                    className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium transition-colors cursor-pointer"
+                                  >
+                                    Escalate to Team Inbox →
+                                  </button>
                                 </div>
                               )}
                             </div>
@@ -9981,6 +10698,107 @@ export default function DashboardPage() {
                       </form>
                     </div>
                   </div>
+
+                  {/* MODAL: Chatbot Human Handoff */}
+                  {showChatHandoffModal && (
+                    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                      <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <h3 className="text-sm font-semibold text-zinc-100">
+                              Escalate Chat to Team Inbox
+                            </h3>
+                            <p className="text-xs text-zinc-400 mt-0.5">
+                              Converts the current {chatMessages.length}-message transcript into an open ticket.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowChatHandoffModal(false)}
+                            className="text-zinc-500 hover:text-zinc-200 text-sm cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </div>
+
+                        <form onSubmit={handleSubmitChatHandoff} className="space-y-3 text-xs">
+                          <div>
+                            <label className="block text-[11px] font-mono text-zinc-400 mb-1">
+                              Visitor Name
+                            </label>
+                            <input
+                              type="text"
+                              value={chatHandoffForm.visitor_name}
+                              onChange={(e) => setChatHandoffForm((f) => ({ ...f, visitor_name: e.target.value }))}
+                              placeholder="e.g. Alex Johnson"
+                              className="w-full px-3 py-2 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-zinc-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-mono text-zinc-400 mb-1">
+                              Visitor Email *
+                            </label>
+                            <input
+                              type="email"
+                              required
+                              value={chatHandoffForm.visitor_email}
+                              onChange={(e) => setChatHandoffForm((f) => ({ ...f, visitor_email: e.target.value }))}
+                              placeholder="visitor@example.com"
+                              className="w-full px-3 py-2 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-zinc-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-mono text-zinc-400 mb-1">
+                              Ticket Subject (optional)
+                            </label>
+                            <input
+                              type="text"
+                              value={chatHandoffForm.subject}
+                              onChange={(e) => setChatHandoffForm((f) => ({ ...f, subject: e.target.value }))}
+                              placeholder="Auto-generated from last visitor question if blank"
+                              className="w-full px-3 py-2 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-zinc-600 focus:outline-none"
+                            />
+                          </div>
+                          {companyTeams.length > 0 && (
+                            <div>
+                              <label className="block text-[11px] font-mono text-zinc-400 mb-1">
+                                Assign to Team (optional)
+                              </label>
+                              <select
+                                value={chatHandoffForm.team_id}
+                                onChange={(e) => setChatHandoffForm((f) => ({ ...f, team_id: e.target.value }))}
+                                className="w-full px-3 py-2 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-zinc-600 focus:outline-none cursor-pointer"
+                              >
+                                <option value="">Auto-route (Support / First Team)</option>
+                                {companyTeams.map((t) => (
+                                  <option key={t.id} value={t.id}>
+                                    {t.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-800">
+                            <button
+                              type="button"
+                              onClick={() => setShowChatHandoffModal(false)}
+                              disabled={escalatingChat}
+                              className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium cursor-pointer disabled:opacity-50"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={escalatingChat}
+                              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+                            >
+                              {escalatingChat ? 'Creating Ticket...' : 'Create Inbox Ticket'}
+                            </button>
+                          </div>
+                        </form>
+                      </div>
+                    </div>
+                  )}
 
                   {/* MODAL: Revoke Chatbot Key Confirmation */}
                   {chatbotKeyToDelete && (

@@ -1406,6 +1406,7 @@ export async function queryChatbot(params: {
   policy?: string;
   policy_id?: string;
   sources?: Array<{ title?: string; file_name?: string; score?: number }>;
+  needsHandoff?: boolean;
   durationMs?: number;
   error?: string;
 }> {
@@ -2597,5 +2598,180 @@ export async function retryCompanyAuditLog(
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err.message || 'Failed to retry event' };
+  }
+}
+
+export async function escalateChatbotHandoff(
+  apiKey: string,
+  payload: {
+    visitor_name: string;
+    visitor_email: string;
+    subject?: string;
+    transcript: Array<{ role: 'user' | 'assistant'; text: string }>;
+    reason?: 'visitor_requested' | 'ai_unanswered';
+    team_id?: string | null;
+    policy_title?: string | null;
+  }
+): Promise<{
+  success: boolean;
+  ticketId?: string;
+  teamId?: string | null;
+  teamName?: string | null;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`${API_BASE}/api/chatbot/handoff`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+      },
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to escalate chat to team inbox' };
+  }
+}
+
+// ==========================================
+// Quick-Reply Templates & One-Click Macros
+// ==========================================
+
+export interface ReplyTemplateItem {
+  id: string;
+  company_id: string;
+  created_by?: string | null;
+  title: string;
+  shortcut?: string | null;
+  body: string;
+  is_macro: boolean;
+  macro_tag?: string | null;
+  macro_assign_to?: string | null;
+  macro_assign_to_name?: string | null;
+  macro_resolve: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function fetchReplyTemplates(
+  companyId: string,
+  token: string
+): Promise<{ success: boolean; templates?: ReplyTemplateItem[]; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/templates`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to load templates' };
+  }
+}
+
+export async function createReplyTemplate(
+  companyId: string,
+  data: {
+    title: string;
+    shortcut?: string;
+    body: string;
+    is_macro?: boolean;
+    macro_tag?: string;
+    macro_assign_to?: string | null;
+    macro_resolve?: boolean;
+  },
+  token: string
+): Promise<{ success: boolean; template?: ReplyTemplateItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/templates`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to create template' };
+  }
+}
+
+export async function updateReplyTemplate(
+  companyId: string,
+  templateId: string,
+  data: {
+    title?: string;
+    shortcut?: string;
+    body?: string;
+    is_macro?: boolean;
+    macro_tag?: string;
+    macro_assign_to?: string | null;
+    macro_resolve?: boolean;
+  },
+  token: string
+): Promise<{ success: boolean; template?: ReplyTemplateItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/templates/${templateId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to update template' };
+  }
+}
+
+export async function deleteReplyTemplate(
+  companyId: string,
+  templateId: string,
+  token: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/templates/${templateId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to delete template' };
+  }
+}
+
+export async function applyEmailMacro(
+  companyId: string,
+  mailId: string,
+  templateId: string,
+  token: string
+): Promise<{
+  success: boolean;
+  rendered_body?: string;
+  template_title?: string;
+  is_macro?: boolean;
+  tag?: string | null;
+  applied_tag?: string | null;
+  assigned_to?: string | null;
+  assigned_to_name?: string | null;
+  assigned_to_email?: string | null;
+  inbox_state?: string;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/emails/${mailId}/apply-macro`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ template_id: templateId }),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to apply macro' };
   }
 }
