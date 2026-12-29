@@ -64,6 +64,9 @@ export interface CompanyMemberItem {
   name?: string | null;
   email: string;
   role: 'owner' | 'admin' | 'employee';
+  custom_role_id?: string | null;
+  custom_role_name?: string | null;
+  custom_role_color?: string | null;
   status: 'active' | 'invited' | 'disabled';
   teams?: CompanyMemberTeamRef[];
   created_at: string;
@@ -75,6 +78,9 @@ export interface TeamMemberAssignment {
   name?: string | null;
   email: string;
   role: 'owner' | 'admin' | 'employee';
+  custom_role_id?: string | null;
+  custom_role_name?: string | null;
+  custom_role_color?: string | null;
   status: 'active' | 'invited' | 'disabled';
   role_in_team?: string;
   assigned_at?: string;
@@ -126,7 +132,9 @@ export interface CompanyMailItem {
   campaign_id?: string | null;
   campaign_name?: string | null;
   team_id?: string | null;
+  team_ids?: string[];
   team_name?: string | null;
+  team_names?: string[];
   team_reply_goal_minutes?: number | null;
   notes_count?: number;
   is_read?: boolean;
@@ -135,6 +143,8 @@ export interface CompanyMailItem {
   attachments?: EmailAttachmentItem[];
   attachments_count?: number;
   message_id?: string | null;
+  channel?: 'email' | 'whatsapp' | 'linkedin' | string;
+  external_chat_id?: string | null;
   account_id?: string | null;
   from_email: string;
   from_name?: string;
@@ -213,6 +223,8 @@ export interface ConnectedEmailItem {
   company_id: string;
   user_id?: string | null;
   unipile_account_ref_id?: string | null;
+  team_id?: string | null;
+  team_ids?: string[];
   label?: string | null;
   email_address: string;
   provider: string;
@@ -774,7 +786,7 @@ export async function fetchCompanyMembers(
 
 export async function addCompanyMember(
   companyId: string,
-  data: { name?: string; email: string; password: string; role: 'admin' | 'employee' },
+  data: { name?: string; email: string; password: string; role: 'admin' | 'employee'; custom_role_id?: string | null },
   token: string
 ): Promise<{ success: boolean; member?: CompanyMemberItem; message?: string; error?: string }> {
   try {
@@ -795,7 +807,7 @@ export async function addCompanyMember(
 export async function updateCompanyMember(
   companyId: string,
   memberId: string,
-  data: { name?: string; email?: string; password?: string; role?: 'admin' | 'employee'; status?: 'active' | 'disabled' | 'invited' },
+  data: { name?: string; email?: string; password?: string; role?: 'admin' | 'employee'; custom_role_id?: string | null; status?: 'active' | 'disabled' | 'invited' },
   token: string
 ): Promise<{ success: boolean; member?: CompanyMemberItem; message?: string; error?: string }> {
   try {
@@ -1109,6 +1121,8 @@ export async function addConnectedEmail(
     unipile_account_id?: string;
     unipile_api_key?: string;
     unipile_dsn?: string;
+    team_id?: string | null;
+    team_ids?: string[];
   },
   token: string
 ): Promise<{ success: boolean; connectedEmail?: ConnectedEmailItem; message?: string; error?: string }> {
@@ -1135,6 +1149,8 @@ export async function updateConnectedEmail(
     email_address?: string;
     unipile_account_ref_id?: string;
     unipile_account_id?: string;
+    team_id?: string | null;
+    team_ids?: string[];
     status?: 'active' | 'disabled';
   },
   token: string
@@ -2773,5 +2789,373 @@ export async function applyEmailMacro(
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err.message || 'Failed to apply macro' };
+  }
+}
+
+// ==========================================
+// Visual If-Then Workflow Automation Rules
+// ==========================================
+
+export type WorkflowTriggerType = 'email_received' | 'sla_at_risk' | 'sla_breached';
+
+export interface WorkflowCondition {
+  field:
+    | 'subject'
+    | 'body'
+    | 'subject_or_body'
+    | 'from_email'
+    | 'sender_domain'
+    | 'to_email'
+    | 'tag'
+    | 'assigned_status';
+  operator: 'contains' | 'not_contains' | 'equals' | 'ends_with' | 'starts_with' | 'is_unassigned';
+  value: string;
+}
+
+export interface WorkflowAction {
+  type: 'route_team' | 'assign_member' | 'apply_tag' | 'set_state';
+  value: string;
+}
+
+export interface WorkflowRuleItem {
+  id: string;
+  company_id: string;
+  name: string;
+  description?: string | null;
+  trigger_type: WorkflowTriggerType;
+  match_mode: 'all' | 'any';
+  conditions: WorkflowCondition[];
+  actions: WorkflowAction[];
+  is_active: boolean;
+  priority: number;
+  executions_count: number;
+  last_triggered_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function fetchWorkflowRules(
+  companyId: string,
+  token: string
+): Promise<{ success: boolean; rules?: WorkflowRuleItem[]; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/rules`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to load workflow rules' };
+  }
+}
+
+export async function createWorkflowRule(
+  companyId: string,
+  data: {
+    name: string;
+    description?: string;
+    trigger_type: WorkflowTriggerType;
+    match_mode: 'all' | 'any';
+    conditions: WorkflowCondition[];
+    actions: WorkflowAction[];
+    is_active?: boolean;
+    priority?: number;
+  },
+  token: string
+): Promise<{ success: boolean; rule?: WorkflowRuleItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/rules`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to create workflow rule' };
+  }
+}
+
+export async function updateWorkflowRule(
+  companyId: string,
+  ruleId: string,
+  data: Partial<{
+    name: string;
+    description: string;
+    trigger_type: WorkflowTriggerType;
+    match_mode: 'all' | 'any';
+    conditions: WorkflowCondition[];
+    actions: WorkflowAction[];
+    is_active: boolean;
+    priority: number;
+  }>,
+  token: string
+): Promise<{ success: boolean; rule?: WorkflowRuleItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/rules/${ruleId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to update workflow rule' };
+  }
+}
+
+export async function deleteWorkflowRule(
+  companyId: string,
+  ruleId: string,
+  token: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/rules/${ruleId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to delete workflow rule' };
+  }
+}
+
+export async function runSlaWorkflowRules(
+  companyId: string,
+  token: string
+): Promise<{ success: boolean; checked?: number; escalated?: number; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/rules/run-sla`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to run SLA rules' };
+  }
+}
+
+export async function testWorkflowRules(
+  companyId: string,
+  sample: {
+    from_email: string;
+    subject: string;
+    body: string;
+    assigned_to?: string | null;
+    trigger_type?: WorkflowTriggerType;
+  },
+  token: string
+): Promise<{
+  success: boolean;
+  matchedCount?: number;
+  matchedRules?: Array<{ id: string; name: string; trigger_type: WorkflowTriggerType; actions: WorkflowAction[] }>;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/rules/test`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(sample),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to test workflow rules' };
+  }
+}
+
+// ==========================================
+// Custom Roles & Granular Permissions
+// ==========================================
+
+export interface PermissionModuleDef {
+  key: string;
+  label: string;
+  group: string;
+  description: string;
+}
+
+export interface CustomRoleItem {
+  id: string;
+  company_id: string;
+  name: string;
+  slug: string;
+  description?: string | null;
+  color: string;
+  permissions: Record<string, boolean>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RolePresetItem {
+  name: string;
+  color: string;
+  description: string;
+  permissions: Record<string, boolean>;
+}
+
+export async function fetchCustomRoles(
+  companyId: string,
+  token: string
+): Promise<{
+  success: boolean;
+  roles?: CustomRoleItem[];
+  modules?: PermissionModuleDef[];
+  presets?: RolePresetItem[];
+  defaults?: Record<string, Record<string, boolean>>;
+  myPermissions?: Record<string, boolean>;
+  myCustomRole?: { id: string; name: string; slug: string; color: string } | null;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/roles`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to load custom roles' };
+  }
+}
+
+export async function createCustomRole(
+  companyId: string,
+  data: {
+    name: string;
+    description?: string;
+    color?: string;
+    permissions: Record<string, boolean>;
+  },
+  token: string
+): Promise<{ success: boolean; role?: CustomRoleItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/roles`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to create custom role' };
+  }
+}
+
+export async function updateCustomRole(
+  companyId: string,
+  roleId: string,
+  data: {
+    name?: string;
+    description?: string;
+    color?: string;
+    permissions?: Record<string, boolean>;
+  },
+  token: string
+): Promise<{ success: boolean; role?: CustomRoleItem; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/roles/${roleId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to update custom role' };
+  }
+}
+
+export async function deleteCustomRole(
+  companyId: string,
+  roleId: string,
+  token: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/roles/${roleId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to delete custom role' };
+  }
+}
+
+// ==========================================
+// Customer CRM Profile & Interaction Timeline
+// ==========================================
+
+export interface CustomerCrmTimelineItem {
+  type: 'interaction' | 'note';
+  id: string;
+  channel: string;
+  title: string;
+  preview: string;
+  tag?: string | null;
+  status?: string | null;
+  created_at: string;
+}
+
+export interface CustomerCrmProfile {
+  name: string;
+  email: string;
+  totalInteractions: number;
+  totalNotes: number;
+  channels: string[];
+  tags: string[];
+  firstSeen?: string | null;
+  lastSeen?: string | null;
+  timeline: CustomerCrmTimelineItem[];
+}
+
+export interface RemoteUnipileAccountItem {
+  id: string;
+  name: string;
+  email: string;
+  provider: string;
+  status: string;
+}
+
+export async function fetchRemoteUnipileAccounts(
+  companyId: string,
+  unipileAccountId: string,
+  token: string
+): Promise<{ success: boolean; apiVersion?: string; accounts?: RemoteUnipileAccountItem[]; error?: string }> {
+  try {
+    const res = await fetch(
+      `${API_BASE}/api/companies/${companyId}/unipile-accounts/${unipileAccountId}/remote-accounts`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to fetch accounts from Unipile' };
+  }
+}
+
+export async function fetchCustomerCrmProfile(
+  companyId: string,
+  params: { email?: string; name?: string },
+  token: string
+): Promise<{ success: boolean; profile?: CustomerCrmProfile; error?: string }> {
+  try {
+    const qs = new URLSearchParams();
+    if (params.email) qs.set('email', params.email);
+    if (params.name) qs.set('name', params.name);
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/customers/profile?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to load customer CRM profile' };
   }
 }

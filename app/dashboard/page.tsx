@@ -151,6 +151,27 @@ import {
   deleteReplyTemplate,
   applyEmailMacro,
   ReplyTemplateItem,
+  fetchWorkflowRules,
+  createWorkflowRule,
+  updateWorkflowRule,
+  deleteWorkflowRule,
+  runSlaWorkflowRules,
+  testWorkflowRules,
+  WorkflowRuleItem,
+  WorkflowCondition,
+  WorkflowAction,
+  WorkflowTriggerType,
+  fetchCustomRoles,
+  createCustomRole,
+  updateCustomRole,
+  deleteCustomRole,
+  CustomRoleItem,
+  PermissionModuleDef,
+  RolePresetItem,
+  fetchCustomerCrmProfile,
+  CustomerCrmProfile,
+  fetchRemoteUnipileAccounts,
+  RemoteUnipileAccountItem,
   InboxPresenceViewer,
   CompanyAnalyticsData,
   EmailAttachmentItem,
@@ -769,10 +790,11 @@ function IconLayers({ className = '' }: { className?: string }) {
   );
 }
 
-type NavSection = 'overview' | 'company' | 'members' | 'teams' | 'connected-emails' | 'inbox' | 'chatbot' | 'email' | 'cron-jobs' | 'audit-logs' | 'models' | 'health' | 'apikeys' | 'billing' | 'settings';
+type NavSection = 'overview' | 'organization' | 'company' | 'members' | 'teams' | 'connected-emails' | 'inbox' | 'chatbot' | 'email' | 'cron-jobs' | 'rules' | 'audit-logs' | 'models' | 'health' | 'apikeys' | 'billing' | 'settings';
 
 const VALID_NAV_SECTIONS: NavSection[] = [
   'overview',
+  'organization',
   'company',
   'members',
   'teams',
@@ -781,6 +803,7 @@ const VALID_NAV_SECTIONS: NavSection[] = [
   'chatbot',
   'email',
   'cron-jobs',
+  'rules',
   'audit-logs',
   'models',
   'health',
@@ -789,6 +812,7 @@ const VALID_NAV_SECTIONS: NavSection[] = [
   'settings',
 ];
 const DASHBOARD_ACTIVE_TAB_KEY = 'dashboard_active_tab';
+const DASHBOARD_ORG_TAB_KEY = 'dashboard_org_active_tab';
 const DASHBOARD_INBOX_TEAM_KEY = 'dashboard_inbox_team_id';
 
 export default function DashboardPage() {
@@ -809,7 +833,66 @@ export default function DashboardPage() {
     dispatch(setReduxToken(next));
   };
   const [loading, setLoading] = useState(true);
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('autoflow_theme');
+      const initial: 'dark' | 'light' = saved === 'light' ? 'light' : 'dark';
+      setTheme(initial);
+      document.documentElement.setAttribute('data-theme', initial);
+    } catch {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  }, []);
+
+  const toggleTheme = () => {
+    const next: 'dark' | 'light' = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    try {
+      localStorage.setItem('autoflow_theme', next);
+    } catch {
+      // ignore storage errors
+    }
+    document.documentElement.setAttribute('data-theme', next);
+  };
   const [currentSection, setCurrentSectionState] = useState<NavSection>('overview');
+  const [orgActiveTab, setOrgActiveTabState] = useState<'company' | 'members' | 'teams' | 'roles'>(() => {
+    if (typeof window === 'undefined') return 'company';
+    try {
+      const saved = localStorage.getItem(DASHBOARD_ORG_TAB_KEY);
+      if (saved === 'company' || saved === 'members' || saved === 'teams' || saved === 'roles') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'company';
+  });
+  const [connectedEmailsSubTab, setConnectedEmailsSubTabState] = useState<'mailboxes' | 'campaigns'>(() => {
+    if (typeof window === 'undefined') return 'mailboxes';
+    try {
+      const saved = localStorage.getItem('dashboard_connected_emails_tab');
+      if (saved === 'mailboxes' || saved === 'campaigns') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'mailboxes';
+  });
+  const setConnectedEmailsSubTab = (tab: 'mailboxes' | 'campaigns') => {
+    setConnectedEmailsSubTabState(tab);
+    try {
+      localStorage.setItem('dashboard_connected_emails_tab', tab);
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const setOrgActiveTab = (tab: 'company' | 'members' | 'teams' | 'roles') => {
+    setOrgActiveTabState(tab);
+    try {
+      localStorage.setItem(DASHBOARD_ORG_TAB_KEY, tab);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const setCurrentSection = (val: React.SetStateAction<NavSection>) => {
     setCurrentSectionState((prev) => {
       const next = typeof val === 'function' ? val(prev) : val;
@@ -842,6 +925,7 @@ export default function DashboardPage() {
   };
   const [isCreatingNewCompany, setIsCreatingNewCompany] = useState(false);
   const [companyDropdownOpen, setCompanyDropdownOpen] = useState(false);
+  const [switchingCompanyName, setSwitchingCompanyName] = useState<string | null>(null);
   const [chatbotCompanyDropdownOpen, setChatbotCompanyDropdownOpen] = useState(false);
   const [pineconeConfigured, setPineconeConfigured] = useState(false);
   const [companyLoading, setCompanyLoading] = useState(false);
@@ -860,7 +944,31 @@ export default function DashboardPage() {
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [showAddMemberModal, setShowAddMemberModal] = useState(false);
   const [editingMember, setEditingMember] = useState<CompanyMemberItem | null>(null);
-  const [memberForm, setMemberForm] = useState({ name: '', email: '', password: '', role: 'employee' as 'admin' | 'employee' });
+  const [memberForm, setMemberForm] = useState({
+    name: '',
+    email: '',
+    password: '',
+    role: 'employee' as 'admin' | 'employee',
+    custom_role_id: '',
+  });
+  const [customRoles, setCustomRoles] = useState<CustomRoleItem[]>([]);
+  const [permissionModules, setPermissionModules] = useState<PermissionModuleDef[]>([]);
+  const [rolePresets, setRolePresets] = useState<RolePresetItem[]>([]);
+  const [loadingCustomRoles, setLoadingCustomRoles] = useState(false);
+  const [showCustomRoleModal, setShowCustomRoleModal] = useState(false);
+  const [editingCustomRole, setEditingCustomRole] = useState<CustomRoleItem | null>(null);
+  const [savingCustomRole, setSavingCustomRole] = useState(false);
+  const [customRoleForm, setCustomRoleForm] = useState<{
+    name: string;
+    description: string;
+    color: string;
+    permissions: Record<string, boolean>;
+  }>({
+    name: '',
+    description: '',
+    color: 'indigo',
+    permissions: { overview: true, inbox: true },
+  });
   const [showMemberPassword, setShowMemberPassword] = useState(false);
   const [savingMember, setSavingMember] = useState(false);
   const [memberToDelete, setMemberToDelete] = useState<CompanyMemberItem | null>(null);
@@ -909,6 +1017,11 @@ export default function DashboardPage() {
     });
   };
   const [inboxStatusFilter, setInboxStatusFilter] = useState<'all' | 'unread' | 'needs_reply' | 'at_risk' | 'breached' | 'done'>('all');
+  const [inboxChannelFilter, setInboxChannelFilter] = useState<'all' | 'email' | 'whatsapp' | 'linkedin'>('all');
+  const [crmSidebarOpen, setCrmSidebarOpen] = useState(true);
+  const [crmProfile, setCrmProfile] = useState<CustomerCrmProfile | null>(null);
+  const [loadingCrmProfile, setLoadingCrmProfile] = useState(false);
+  const [myPermissions, setMyPermissions] = useState<Record<string, boolean> | null>(null);
   const [inboxBucketFilter, setInboxBucketFilter] = useState<'all' | 'unassigned' | 'assigned' | 'waiting' | 'resolved'>('all');
   const [assigningMail, setAssigningMail] = useState(false);
   const [assignDropdownOpen, setAssignDropdownOpen] = useState(false);
@@ -942,6 +1055,44 @@ export default function DashboardPage() {
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [applyingMacroId, setApplyingMacroId] = useState<string | null>(null);
   const templateBodyRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Visual If-Then Workflow Rule Builder state (Owner-only)
+  const [workflowRules, setWorkflowRules] = useState<WorkflowRuleItem[]>([]);
+  const [loadingWorkflowRules, setLoadingWorkflowRules] = useState(false);
+  const [showRuleModal, setShowRuleModal] = useState(false);
+  const [editingRule, setEditingRule] = useState<WorkflowRuleItem | null>(null);
+  const [savingRule, setSavingRule] = useState(false);
+  const [runningSlaRules, setRunningSlaRules] = useState(false);
+  const [ruleForm, setRuleForm] = useState<{
+    name: string;
+    description: string;
+    trigger_type: WorkflowTriggerType;
+    match_mode: 'all' | 'any';
+    conditions: WorkflowCondition[];
+    actions: WorkflowAction[];
+    is_active: boolean;
+    priority: number;
+  }>({
+    name: '',
+    description: '',
+    trigger_type: 'email_received',
+    match_mode: 'all',
+    conditions: [{ field: 'subject_or_body', operator: 'contains', value: '' }],
+    actions: [{ type: 'apply_tag', value: '' }],
+    is_active: true,
+    priority: 100,
+  });
+  const [ruleSimForm, setRuleSimForm] = useState({
+    from_email: 'ceo@vipclient.com',
+    subject: 'Urgent refund request for invoice #1042',
+    body: 'Please process a refund for our last invoice as soon as possible.',
+    trigger_type: 'email_received' as WorkflowTriggerType,
+  });
+  const [testingRules, setTestingRules] = useState(false);
+  const [ruleSimResult, setRuleSimResult] = useState<{
+    matchedCount: number;
+    matchedRules: Array<{ id: string; name: string; trigger_type: WorkflowTriggerType; actions: WorkflowAction[] }>;
+  } | null>(null);
   const [mailSummaries, setMailSummaries] = useState<Record<string, { text: string; modelUsed?: string }>>({});
   const [hiddenSummaryIds, setHiddenSummaryIds] = useState<Record<string, boolean>>({});
   const [summarizingMailId, setSummarizingMailId] = useState<string | null>(null);
@@ -1092,11 +1243,22 @@ export default function DashboardPage() {
   const [loadingConnectedEmails, setLoadingConnectedEmails] = useState(false);
   const [showAddConnectedEmailModal, setShowAddConnectedEmailModal] = useState(false);
   const [editingConnectedEmail, setEditingConnectedEmail] = useState<ConnectedEmailItem | null>(null);
+  const [remoteUnipileAccounts, setRemoteUnipileAccounts] = useState<RemoteUnipileAccountItem[]>([]);
+  const [loadingRemoteAccounts, setLoadingRemoteAccounts] = useState(false);
+  const [remoteAccountsError, setRemoteAccountsError] = useState<string | null>(null);
+  const [showImportUnipileModal, setShowImportUnipileModal] = useState(false);
+  const [importSourceAccount, setImportSourceAccount] = useState<UnipileAccountItem | null>(null);
+  const [importAccountsList, setImportAccountsList] = useState<RemoteUnipileAccountItem[]>([]);
+  const [loadingImportAccounts, setLoadingImportAccounts] = useState(false);
+  const [importAccountsError, setImportAccountsError] = useState<string | null>(null);
+  const [selectedImportAccountIds, setSelectedImportAccountIds] = useState<string[]>([]);
+  const [importingAccounts, setImportingAccounts] = useState(false);
   const [connectedEmailForm, setConnectedEmailForm] = useState({
     label: '',
     email_address: '',
     unipile_account_ref_id: '',
     unipile_account_id: '',
+    team_ids: [] as string[],
   });
   const [savingConnectedEmail, setSavingConnectedEmail] = useState(false);
   const [connectedEmailToDelete, setConnectedEmailToDelete] = useState<ConnectedEmailItem | null>(null);
@@ -1120,6 +1282,7 @@ export default function DashboardPage() {
   const [savingUnipileAccount, setSavingUnipileAccount] = useState(false);
   const [testingUnipileAccountId, setTestingUnipileAccountId] = useState<string | null>(null);
   const [unipileAccountToDelete, setUnipileAccountToDelete] = useState<UnipileAccountItem | null>(null);
+  const [deleteUnipileConfirmText, setDeleteUnipileConfirmText] = useState('');
   const [deletingUnipileAccount, setDeletingUnipileAccount] = useState(false);
   const [savingCampaign, setSavingCampaign] = useState(false);
   const [copiedCampaignWebhookId, setCopiedCampaignWebhookId] = useState<string | null>(null);
@@ -1643,6 +1806,8 @@ export default function DashboardPage() {
       } else {
         setCompanyMails([]);
         setSelectedCompanyMail(null);
+    setCrmProfile(null);
+    setRuleSimResult(null);
       }
       if (anaRes && anaRes.success && 'analytics' in anaRes && anaRes.analytics) {
         setAnalyticsData(anaRes.analytics);
@@ -1680,7 +1845,12 @@ export default function DashboardPage() {
     }
   };
 
-  const handleSelectCompany = (selectedComp: Company) => {
+  const handleSelectCompany = async (selectedComp: Company) => {
+    setCompanyDropdownOpen(false);
+    setChatbotCompanyDropdownOpen(false);
+    if (company?.id === selectedComp.id) return;
+
+    setSwitchingCompanyName(selectedComp.name);
     setCompany(selectedComp);
     setCompanyForm({
       name: selectedComp.name,
@@ -1690,27 +1860,174 @@ export default function DashboardPage() {
     });
     setIsEditingCompany(false);
     setIsCreatingNewCompany(false);
-    setCompanyDropdownOpen(false);
     setSelectedEmbedKey(selectedComp.api_key || '');
     setSelectedChatbotPolicyId('all');
     setSelectedTesterPolicyId('all');
-    if (token) {
-      loadPolicies(selectedComp.id, token);
-      loadChatbotKeys(token, selectedComp.id);
-      loadMembersAndTeams(selectedComp.id, token);
-    }
+    setSelectedCompanyMail(null);
+    setCrmProfile(null);
+    setRuleSimResult(null);
     setChatMessages([
       {
         role: 'assistant',
         text: `Hello! I am the AI company assistant for ${selectedComp.name}. I read your uploaded policy documents from Pinecone and answer customer queries based on them. Ask me anything!`,
       },
     ]);
+
+    try {
+      if (token) {
+        await Promise.all([
+          loadPolicies(selectedComp.id, token),
+          loadChatbotKeys(token, selectedComp.id),
+          loadMembersAndTeams(selectedComp.id, token),
+          loadCustomRoles(selectedComp.id, token),
+          loadReplyTemplates(selectedComp.id, token),
+          ...(currentCompanyRole === 'owner' ? [loadWorkflowRules(selectedComp.id, token)] : []),
+        ]);
+      }
+    } finally {
+      setSwitchingCompanyName(null);
+    }
   };
 
   // Derived company role & RBAC permission helpers via memoized Redux selectors
   const currentCompanyRole = useAppSelector(selectCurrentCompanyRole);
   const canManageCompany = useAppSelector(selectCanManageCompany);
   const myAssignedTeams = useAppSelector(selectMyAssignedTeams);
+
+  const loadCustomRoles = async (companyId: string, authToken: string) => {
+    setLoadingCustomRoles(true);
+    try {
+      const res = await fetchCustomRoles(companyId, authToken);
+      if (res.success) {
+        setCustomRoles(res.roles || []);
+        if (res.modules) setPermissionModules(res.modules);
+        if (res.presets) setRolePresets(res.presets);
+        if (res.myPermissions) setMyPermissions(res.myPermissions);
+      }
+    } finally {
+      setLoadingCustomRoles(false);
+    }
+  };
+
+  useEffect(() => {
+    if (company?.id && token) {
+      loadCustomRoles(company.id, token);
+    }
+  }, [company?.id, token]);
+
+  useEffect(() => {
+    if (!company?.id || !token || !selectedCompanyMail || !crmSidebarOpen) {
+      return;
+    }
+    const email = selectedCompanyMail.from_email || '';
+    const name = selectedCompanyMail.from_name || '';
+    if (!email && !name) {
+      setCrmProfile(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadingCrmProfile(true);
+    fetchCustomerCrmProfile(company.id, { email, name }, token)
+      .then((res) => {
+        if (!cancelled) {
+          setCrmProfile(res.success && res.profile ? res.profile : null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCrmProfile(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [company?.id, token, selectedCompanyMail?.id, crmSidebarOpen]);
+
+  const hasPermission = (key: string) => {
+    if (currentCompanyRole === 'owner') return true;
+    if (!myPermissions) return true;
+    return Boolean(myPermissions[key]);
+  };
+
+  const handleOpenNewCustomRole = () => {
+    setEditingCustomRole(null);
+    setCustomRoleForm({
+      name: '',
+      description: '',
+      color: 'indigo',
+      permissions: { overview: true, inbox: true },
+    });
+    setShowCustomRoleModal(true);
+  };
+
+  const handleApplyRolePreset = (preset: RolePresetItem) => {
+    setEditingCustomRole(null);
+    setCustomRoleForm({
+      name: preset.name,
+      description: preset.description,
+      color: preset.color,
+      permissions: { ...preset.permissions },
+    });
+    setShowCustomRoleModal(true);
+  };
+
+  const handleEditCustomRole = (roleItem: CustomRoleItem) => {
+    setEditingCustomRole(roleItem);
+    setCustomRoleForm({
+      name: roleItem.name,
+      description: roleItem.description || '',
+      color: roleItem.color || 'indigo',
+      permissions: { ...(roleItem.permissions || {}) },
+    });
+    setShowCustomRoleModal(true);
+  };
+
+  const handleSaveCustomRole = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !company) return;
+    if (!customRoleForm.name.trim()) {
+      toast.error('Role name is required.');
+      return;
+    }
+    setSavingCustomRole(true);
+    try {
+      const payload = {
+        name: customRoleForm.name.trim(),
+        description: customRoleForm.description.trim() || undefined,
+        color: customRoleForm.color,
+        permissions: customRoleForm.permissions,
+      };
+      const res = editingCustomRole
+        ? await updateCustomRole(company.id, editingCustomRole.id, payload, token)
+        : await createCustomRole(company.id, payload, token);
+
+      if (res.success && res.role) {
+        if (editingCustomRole) {
+          setCustomRoles((prev) => prev.map((r) => (r.id === editingCustomRole.id ? res.role! : r)));
+        } else {
+          setCustomRoles((prev) => [...prev, res.role!]);
+        }
+        setShowCustomRoleModal(false);
+        setEditingCustomRole(null);
+        toast.success(res.message || 'Custom role saved.');
+        loadMembersAndTeams(company.id, token);
+      } else {
+        toast.error(res.error || 'Failed to save custom role.');
+      }
+    } finally {
+      setSavingCustomRole(false);
+    }
+  };
+
+  const handleDeleteCustomRole = async (roleItem: CustomRoleItem) => {
+    if (!token || !company) return;
+    const res = await deleteCustomRole(company.id, roleItem.id, token);
+    if (res.success) {
+      setCustomRoles((prev) => prev.filter((r) => r.id !== roleItem.id));
+      toast.success(res.message || 'Custom role deleted.');
+      loadMembersAndTeams(company.id, token);
+    } else {
+      toast.error(res.error || 'Failed to delete custom role.');
+    }
+  };
 
   const handleSaveMember = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1734,6 +2051,7 @@ export default function DashboardPage() {
             name: memberForm.name.trim(),
             email: memberForm.email.trim(),
             role: memberForm.role,
+            custom_role_id: memberForm.custom_role_id || null,
             ...(memberForm.password.trim() ? { password: memberForm.password } : {}),
           },
           token
@@ -1744,7 +2062,7 @@ export default function DashboardPage() {
             prev.map((m) => (m.id === editingMember.id ? { ...m, ...res.member! } : m))
           );
           setEditingMember(null);
-          setMemberForm({ name: '', email: '', password: '', role: 'employee' });
+          setMemberForm({ name: '', email: '', password: '', role: 'employee', custom_role_id: '' });
           setShowAddMemberModal(false);
           await loadMembersAndTeams(company.id, token);
         } else {
@@ -1758,13 +2076,14 @@ export default function DashboardPage() {
             email: memberForm.email.trim(),
             password: memberForm.password,
             role: memberForm.role,
+            custom_role_id: memberForm.custom_role_id || null,
           },
           token
         );
         if (res.success && res.member) {
           toast.success(res.message || 'Member added successfully.');
           setCompanyMembers((prev) => [res.member!, ...prev]);
-          setMemberForm({ name: '', email: '', password: '', role: 'employee' });
+          setMemberForm({ name: '', email: '', password: '', role: 'employee', custom_role_id: '' });
           setShowAddMemberModal(false);
         } else {
           toast.error(res.error || 'Failed to add member.');
@@ -2271,6 +2590,227 @@ export default function DashboardPage() {
     }
   }, [company?.id, token]);
 
+  const loadWorkflowRules = async (companyId: string, authToken: string) => {
+    setLoadingWorkflowRules(true);
+    try {
+      const res = await fetchWorkflowRules(companyId, authToken);
+      if (res.success && res.rules) {
+        setWorkflowRules(res.rules);
+      }
+    } finally {
+      setLoadingWorkflowRules(false);
+    }
+  };
+
+  useEffect(() => {
+    if (company?.id && token && currentCompanyRole === 'owner') {
+      loadWorkflowRules(company.id, token);
+    }
+  }, [company?.id, token, currentCompanyRole]);
+
+  const handleOpenNewRule = () => {
+    setEditingRule(null);
+    setRuleForm({
+      name: '',
+      description: '',
+      trigger_type: 'email_received',
+      match_mode: 'all',
+      conditions: [{ field: 'subject_or_body', operator: 'contains', value: '' }],
+      actions: [{ type: 'apply_tag', value: '' }],
+      is_active: true,
+      priority: 100,
+    });
+    setShowRuleModal(true);
+  };
+
+  const handleApplyStarterRule = (preset: 'finance' | 'sla' | 'vip') => {
+    setEditingRule(null);
+    const financeTeam = companyTeams.find((t) => /finance|billing|account/i.test(t.name)) || companyTeams[0];
+    const adminMember = companyMembers.find((m) => m.role === 'admin') || companyMembers[0];
+
+    if (preset === 'finance') {
+      setRuleForm({
+        name: 'Route Refunds & Invoices to Finance',
+        description: 'Automatically routes emails mentioning refund or invoice to the Finance team and tags them.',
+        trigger_type: 'email_received',
+        match_mode: 'any',
+        conditions: [
+          { field: 'subject_or_body', operator: 'contains', value: 'refund, invoice' },
+        ],
+        actions: [
+          { type: 'route_team', value: financeTeam?.id || '' },
+          { type: 'apply_tag', value: 'Finance' },
+        ],
+        is_active: true,
+        priority: 10,
+      });
+    } else if (preset === 'sla') {
+      setRuleForm({
+        name: 'Escalate Unassigned SLA At-Risk Threads',
+        description: 'Assigns unassigned threads approaching SLA breach to an admin and tags Urgent.',
+        trigger_type: 'sla_at_risk',
+        match_mode: 'all',
+        conditions: [
+          { field: 'assigned_status', operator: 'is_unassigned', value: '' },
+        ],
+        actions: [
+          { type: 'assign_member', value: adminMember?.id || '' },
+          { type: 'apply_tag', value: 'SLA Escalation' },
+        ],
+        is_active: true,
+        priority: 20,
+      });
+    } else {
+      setRuleForm({
+        name: 'Auto-Tag VIP Domains',
+        description: 'Automatically tags inbound emails from key VIP client domains.',
+        trigger_type: 'email_received',
+        match_mode: 'any',
+        conditions: [
+          { field: 'sender_domain', operator: 'contains', value: 'enterprise.com, vipclient.com' },
+        ],
+        actions: [
+          { type: 'apply_tag', value: 'VIP' },
+        ],
+        is_active: true,
+        priority: 5,
+      });
+    }
+    setShowRuleModal(true);
+  };
+
+  const handleEditRule = (rule: WorkflowRuleItem) => {
+    setEditingRule(rule);
+    setRuleForm({
+      name: rule.name,
+      description: rule.description || '',
+      trigger_type: rule.trigger_type,
+      match_mode: rule.match_mode,
+      conditions: Array.isArray(rule.conditions) && rule.conditions.length > 0
+        ? rule.conditions
+        : [{ field: 'subject_or_body', operator: 'contains', value: '' }],
+      actions: Array.isArray(rule.actions) && rule.actions.length > 0
+        ? rule.actions
+        : [{ type: 'apply_tag', value: '' }],
+      is_active: rule.is_active,
+      priority: rule.priority,
+    });
+    setShowRuleModal(true);
+  };
+
+  const handleSaveRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !company) return;
+    if (!ruleForm.name.trim()) {
+      toast.error('Rule name is required.');
+      return;
+    }
+    const validActions = ruleForm.actions.filter((a) => a.type && String(a.value || '').trim());
+    if (validActions.length === 0) {
+      toast.error('Add at least one complete THEN action.');
+      return;
+    }
+    setSavingRule(true);
+    try {
+      const payload = {
+        ...ruleForm,
+        name: ruleForm.name.trim(),
+        description: ruleForm.description.trim() || undefined,
+        actions: validActions,
+      };
+      const res = editingRule
+        ? await updateWorkflowRule(company.id, editingRule.id, payload, token)
+        : await createWorkflowRule(company.id, payload, token);
+
+      if (res.success && res.rule) {
+        if (editingRule) {
+          setWorkflowRules((prev) => prev.map((r) => (r.id === editingRule.id ? res.rule! : r)));
+        } else {
+          setWorkflowRules((prev) => [...prev, res.rule!]);
+        }
+        setShowRuleModal(false);
+        setEditingRule(null);
+        toast.success(res.message || 'Workflow rule saved.');
+      } else {
+        toast.error(res.error || 'Failed to save workflow rule.');
+      }
+    } finally {
+      setSavingRule(false);
+    }
+  };
+
+  const handleToggleRuleActive = async (rule: WorkflowRuleItem) => {
+    if (!token || !company) return;
+    const res = await updateWorkflowRule(
+      company.id,
+      rule.id,
+      { is_active: !rule.is_active },
+      token
+    );
+    if (res.success && res.rule) {
+      setWorkflowRules((prev) => prev.map((r) => (r.id === rule.id ? res.rule! : r)));
+      toast.success(res.rule.is_active ? `Activated "${rule.name}"` : `Paused "${rule.name}"`);
+    } else {
+      toast.error(res.error || 'Failed to toggle rule.');
+    }
+  };
+
+  const handleDeleteRule = async (rule: WorkflowRuleItem) => {
+    if (!token || !company) return;
+    const res = await deleteWorkflowRule(company.id, rule.id, token);
+    if (res.success) {
+      setWorkflowRules((prev) => prev.filter((r) => r.id !== rule.id));
+      toast.success(res.message || 'Rule deleted.');
+    } else {
+      toast.error(res.error || 'Failed to delete rule.');
+    }
+  };
+
+  const handleRunSlaRules = async () => {
+    if (!token || !company) return;
+    setRunningSlaRules(true);
+    try {
+      const res = await runSlaWorkflowRules(company.id, token);
+      if (res.success) {
+        toast.success(res.message || 'SLA check complete.');
+        loadWorkflowRules(company.id, token);
+        loadMembersAndTeams(company.id, token);
+      } else {
+        toast.error(res.error || 'Failed to run SLA rules.');
+      }
+    } finally {
+      setRunningSlaRules(false);
+    }
+  };
+
+  const handleTestRules = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !company) return;
+    setTestingRules(true);
+    try {
+      const res = await testWorkflowRules(
+        company.id,
+        {
+          from_email: ruleSimForm.from_email,
+          subject: ruleSimForm.subject,
+          body: ruleSimForm.body,
+          trigger_type: ruleSimForm.trigger_type,
+        },
+        token
+      );
+      if (res.success) {
+        setRuleSimResult({
+          matchedCount: res.matchedCount || 0,
+          matchedRules: res.matchedRules || [],
+        });
+      } else {
+        toast.error(res.error || 'Simulation failed.');
+      }
+    } finally {
+      setTestingRules(false);
+    }
+  };
+
   const resolveTemplatePlaceholdersClient = (text: string, mail: CompanyMailItem) => {
     const customerEmail = mail.from_email || '';
     const customerName =
@@ -2626,12 +3166,13 @@ export default function DashboardPage() {
     if (!token || !company) return;
     if (
       !unipileAccountForm.account_name.trim() ||
-      !unipileAccountForm.unipile_dsn.trim() ||
       (!editingUnipileAccount && !unipileAccountForm.unipile_api_key.trim())
     ) {
-      toast.error('Account name, DSN URL, and API Key are required.');
+      toast.error('Account name and API Key are required.');
       return;
     }
+
+    const effectiveDsn = 'https://api.unipile.com/v2';
 
     setSavingUnipileAccount(true);
     try {
@@ -2641,7 +3182,7 @@ export default function DashboardPage() {
           editingUnipileAccount.id,
           {
             account_name: unipileAccountForm.account_name.trim(),
-            unipile_dsn: unipileAccountForm.unipile_dsn.trim(),
+            unipile_dsn: effectiveDsn,
             ...(unipileAccountForm.unipile_api_key.trim()
               ? { unipile_api_key: unipileAccountForm.unipile_api_key.trim() }
               : {}),
@@ -2661,7 +3202,7 @@ export default function DashboardPage() {
           company.id,
           {
             account_name: unipileAccountForm.account_name.trim(),
-            unipile_dsn: unipileAccountForm.unipile_dsn.trim(),
+            unipile_dsn: effectiveDsn,
             unipile_api_key: unipileAccountForm.unipile_api_key.trim(),
           },
           token
@@ -2697,6 +3238,104 @@ export default function DashboardPage() {
       }
     } finally {
       setTestingUnipileAccountId(null);
+    }
+  };
+
+  const loadRemoteAccountsForUnipile = async (unipileAccRefId: string) => {
+    if (!token || !company || !unipileAccRefId) {
+      setRemoteUnipileAccounts([]);
+      return;
+    }
+    setLoadingRemoteAccounts(true);
+    setRemoteAccountsError(null);
+    try {
+      const res = await fetchRemoteUnipileAccounts(company.id, unipileAccRefId, token);
+      if (res.success && Array.isArray(res.accounts)) {
+        setRemoteUnipileAccounts(res.accounts);
+      } else {
+        setRemoteUnipileAccounts([]);
+        setRemoteAccountsError(res.error || 'Could not fetch accounts from Unipile API.');
+      }
+    } finally {
+      setLoadingRemoteAccounts(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!showAddConnectedEmailModal) return;
+    const refId = connectedEmailForm.unipile_account_ref_id || unipileAccounts[0]?.id || '';
+    if (refId && token && company) {
+      loadRemoteAccountsForUnipile(refId);
+    }
+  }, [showAddConnectedEmailModal, connectedEmailForm.unipile_account_ref_id, company?.id, token]);
+
+  const handleOpenImportUnipileAccounts = async (ua: UnipileAccountItem) => {
+    if (!token || !company) return;
+    setImportSourceAccount(ua);
+    setImportAccountsList([]);
+    setImportAccountsError(null);
+    setSelectedImportAccountIds([]);
+    setShowImportUnipileModal(true);
+    setLoadingImportAccounts(true);
+    try {
+      const res = await fetchRemoteUnipileAccounts(company.id, ua.id, token);
+      if (res.success && Array.isArray(res.accounts)) {
+        setImportAccountsList(res.accounts);
+        const existingIds = new Set(connectedEmails.map((ce) => ce.unipile_account_id));
+        const newIds = res.accounts.filter((a) => !existingIds.has(a.id)).map((a) => a.id);
+        setSelectedImportAccountIds(newIds);
+      } else {
+        setImportAccountsError(res.error || 'Could not fetch accounts from Unipile v2 API.');
+      }
+    } finally {
+      setLoadingImportAccounts(false);
+    }
+  };
+
+  const handleImportSelectedUnipileAccounts = async () => {
+    if (!token || !company || !importSourceAccount || selectedImportAccountIds.length === 0) return;
+    setImportingAccounts(true);
+    let importedCount = 0;
+    const newlyAdded: ConnectedEmailItem[] = [];
+    const errors: string[] = [];
+
+    try {
+      for (const accId of selectedImportAccountIds) {
+        const acc = importAccountsList.find((a) => a.id === accId);
+        if (!acc) continue;
+        const safeEmail = acc.email && acc.email.includes('@')
+          ? acc.email.trim().toLowerCase()
+          : acc.name && acc.name.includes('@')
+          ? acc.name.trim().toLowerCase()
+          : `${acc.provider || 'unipile'}-${acc.id.replace(/[^a-zA-Z0-9]/g, '').slice(-8)}@unipile.local`;
+        const res = await addConnectedEmail(
+          company.id,
+          {
+            label: acc.name || acc.email || acc.provider.toUpperCase(),
+            email_address: safeEmail,
+            unipile_account_ref_id: importSourceAccount.id,
+            unipile_account_id: acc.id,
+          },
+          token
+        );
+        if (res.success && res.connectedEmail) {
+          importedCount++;
+          newlyAdded.push(res.connectedEmail);
+        } else if (res.error) {
+          errors.push(`${acc.email || acc.id}: ${res.error}`);
+        }
+      }
+
+      if (newlyAdded.length > 0) {
+        setConnectedEmails((prev) => [...newlyAdded, ...prev]);
+        toast.success(`Imported ${importedCount} account${importedCount === 1 ? '' : 's'} from Unipile v2.`);
+        setShowImportUnipileModal(false);
+      }
+      if (errors.length > 0) {
+        toast.error(errors[0]);
+      }
+    } finally {
+      setImportingAccounts(false);
     }
   };
 
@@ -2737,6 +3376,7 @@ export default function DashboardPage() {
             email_address: connectedEmailForm.email_address.trim(),
             unipile_account_ref_id: resolvedRefId,
             unipile_account_id: connectedEmailForm.unipile_account_id.trim(),
+            team_ids: connectedEmailForm.team_ids,
           },
           token
         );
@@ -2759,13 +3399,14 @@ export default function DashboardPage() {
             email_address: connectedEmailForm.email_address.trim(),
             unipile_account_ref_id: resolvedRefId,
             unipile_account_id: connectedEmailForm.unipile_account_id.trim(),
+            team_ids: connectedEmailForm.team_ids,
           },
           token
         );
         if (res.success && res.connectedEmail) {
           toast.success(res.message || 'Connected email linked.');
           setConnectedEmails((prev) => [res.connectedEmail!, ...prev]);
-          setConnectedEmailForm({ label: '', email_address: '', unipile_account_ref_id: '', unipile_account_id: '' });
+          setConnectedEmailForm({ label: '', email_address: '', unipile_account_ref_id: '', unipile_account_id: '', team_ids: [] });
           setShowAddConnectedEmailModal(false);
         } else {
           toast.error(res.error || 'Failed to add connected email.');
@@ -4211,81 +4852,56 @@ export default function DashboardPage() {
 
                 <button
                   onClick={() => {
-                    setCurrentSection('company');
+                    setCurrentSection('organization');
                     setSidebarOpen(false);
                   }}
-                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors ${currentSection === 'company'
+                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
+                    currentSection === 'organization' ||
+                    currentSection === 'company' ||
+                    currentSection === 'members' ||
+                    currentSection === 'teams'
                       ? 'bg-zinc-800 text-white shadow-xs'
                       : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                    }`}
+                  }`}
                 >
                   <div className="flex items-center gap-2.5 truncate">
                     <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                      <IconBuilding className={currentSection === 'company' ? 'text-zinc-100' : 'text-zinc-400'} />
+                      <IconBuilding
+                        className={
+                          currentSection === 'organization' ||
+                          currentSection === 'company' ||
+                          currentSection === 'members' ||
+                          currentSection === 'teams'
+                            ? 'text-zinc-100'
+                            : 'text-zinc-400'
+                        }
+                      />
                     </div>
-                    <span className="truncate">Company</span>
+                    <span className="truncate">Organization</span>
                   </div>
-                  {company && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 ml-2" />}
-                </button>
-
-                <button
-                  onClick={() => {
-                    setCurrentSection('members');
-                    setSidebarOpen(false);
-                  }}
-                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'members'
-                      ? 'bg-zinc-800 text-white shadow-xs'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                    }`}
-                >
-                  <div className="flex items-center gap-2.5 truncate">
-                    <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                      <IconUsers className={currentSection === 'members' ? 'text-zinc-100' : 'text-zinc-400'} />
-                    </div>
-                    <span className="truncate">Members</span>
+                  <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                    {(companyMembers.length > 0 || companyTeams.length > 0) && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/50">
+                        {companyMembers.length}/{companyTeams.length}
+                      </span>
+                    )}
+                    {company && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />}
                   </div>
-                  {companyMembers.length > 0 && (
-                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/50 shrink-0 ml-2">
-                      {companyMembers.length}
-                    </span>
-                  )}
-                </button>
-
-                <button
-                  onClick={() => {
-                    setCurrentSection('teams');
-                    setSidebarOpen(false);
-                  }}
-                  className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'teams'
-                      ? 'bg-zinc-800 text-white shadow-xs'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                    }`}
-                >
-                  <div className="flex items-center gap-2.5 truncate">
-                    <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                      <IconLayers className={currentSection === 'teams' ? 'text-zinc-100' : 'text-zinc-400'} />
-                    </div>
-                    <span className="truncate">Teams</span>
-                  </div>
-                  {companyTeams.length > 0 && (
-                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 border border-zinc-700/50 shrink-0 ml-2">
-                      {companyTeams.length}
-                    </span>
-                  )}
                 </button>
               </>
             )}
 
-            {currentCompanyRole === 'owner' && (
+            {hasPermission('connected_emails') && currentCompanyRole === 'owner' && (
               <button
                 onClick={() => {
                   setCurrentSection('connected-emails');
                   setSidebarOpen(false);
                 }}
-                className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'connected-emails'
+                className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
+                  currentSection === 'connected-emails' || currentSection === 'email'
                     ? 'bg-zinc-800 text-white shadow-xs'
                     : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                  }`}
+                }`}
               >
                 <div className="flex items-center gap-2.5 truncate">
                   <div className="w-4 h-4 shrink-0 flex items-center justify-center">
@@ -4301,13 +4917,14 @@ export default function DashboardPage() {
               </button>
             )}
 
-            {currentCompanyRole !== 'employee' && (
+            {(currentCompanyRole !== 'employee' || hasPermission('campaigns') || hasPermission('chatbot') || hasPermission('ai_models') || hasPermission('billing') || hasPermission('audit_logs') || hasPermission('cron_jobs') || hasPermission('automation_rules')) && (
               <>
                 <button
                   onClick={() => {
                     setCurrentSection('email');
                     setSidebarOpen(false);
                   }}
+                  style={{ display: 'none' }}
                   className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'email'
                       ? 'bg-zinc-800 text-white shadow-xs'
                       : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
@@ -4352,13 +4969,14 @@ export default function DashboardPage() {
                   </div>
                 </button>
 
-                {currentCompanyRole === 'owner' && (
+                {(currentCompanyRole === 'owner' || hasPermission('cron_jobs') || hasPermission('automation_rules') || hasPermission('audit_logs')) && (
                   <>
                     <button
                       onClick={() => {
                         setCurrentSection('cron-jobs');
                         setSidebarOpen(false);
                       }}
+                      style={hasPermission('cron_jobs') ? undefined : { display: 'none' }}
                       className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'cron-jobs'
                           ? 'bg-zinc-800 text-white shadow-xs'
                           : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
@@ -4377,6 +4995,33 @@ export default function DashboardPage() {
                           </span>
                         )}
                         {cronJobs.some((j) => j.status === 'active') && <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />}
+                      </div>
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        setCurrentSection('rules');
+                        setSidebarOpen(false);
+                        if (company && token) loadWorkflowRules(company.id, token);
+                      }}
+                      className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${currentSection === 'rules'
+                          ? 'bg-zinc-800 text-white shadow-xs'
+                          : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                        }`}
+                    >
+                      <div className="flex items-center gap-2.5 truncate">
+                        <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                          <IconSparkles className={currentSection === 'rules' ? 'text-amber-400' : 'text-zinc-400'} />
+                        </div>
+                        <span className="truncate">Automation Rules</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                        {workflowRules.length > 0 && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700/60">
+                            {workflowRules.length}
+                          </span>
+                        )}
+                        {workflowRules.some((r) => r.is_active) && <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />}
                       </div>
                     </button>
 
@@ -4557,7 +5202,11 @@ export default function DashboardPage() {
                     </div>
                     {(canManageCompany ? companyTeams : myAssignedTeams).map((team, idx) => {
                       const dotColors = ['bg-emerald-400', 'bg-indigo-400', 'bg-amber-400', 'bg-sky-400', 'bg-rose-400'];
-                      const teamUnreadCount = companyMails.filter((m) => m.team_id === team.id && !m.is_read).length;
+                      const teamUnreadCount = companyMails.filter(
+                        (m) =>
+                          (m.team_id === team.id || (Array.isArray(m.team_ids) && m.team_ids.includes(team.id))) &&
+                          !m.is_read
+                      ).length;
                       return (
                         <button
                           key={team.id}
@@ -4716,6 +5365,17 @@ export default function DashboardPage() {
           )}
 
           <div className="flex items-center gap-3">
+            {/* Dark / Light Mode Toggle */}
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="h-8 px-2.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-indigo-500/50 text-zinc-200 text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
+              title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            >
+              <span>{theme === 'dark' ? '☀️' : '🌙'}</span>
+              <span className="hidden sm:inline">{theme === 'dark' ? 'Light' : 'Dark'}</span>
+            </button>
+
             {/* Browser Notification Permission Button / Indicator */}
             {isNotificationSupported() && (
               pushPermission === 'granted' ? (
@@ -4742,14 +5402,39 @@ export default function DashboardPage() {
             {/* Multi-Company / Chatbot Switcher Dropdown */}
             <div className="relative">
               <button
+                disabled={Boolean(switchingCompanyName)}
                 onClick={() => setCompanyDropdownOpen(!companyDropdownOpen)}
-                className="h-8 px-2.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-xs text-zinc-200 font-medium flex items-center gap-2 transition-all cursor-pointer"
+                className="h-8 px-2.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-xs text-zinc-200 font-medium flex items-center gap-2 transition-all cursor-pointer disabled:opacity-70"
                 title="Switch active company or chatbot"
               >
-                <IconBuilding className="w-3.5 h-3.5 text-zinc-400" />
-                <span className="max-w-[130px] truncate">{company ? company.name : 'Select Company'}</span>
+                {switchingCompanyName ? (
+                  <div className="w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin shrink-0" />
+                ) : (
+                  <IconBuilding className="w-3.5 h-3.5 text-zinc-400" />
+                )}
+                <span className="max-w-[130px] truncate">
+                  {switchingCompanyName ? `Switching...` : (company ? company.name : 'Select Company')}
+                </span>
                 <IconChevronDown className="w-3 h-3 text-zinc-500" />
               </button>
+
+              {switchingCompanyName && (
+                <div className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="px-6 py-5 rounded-2xl bg-zinc-900 border border-zinc-700 shadow-2xl flex items-center gap-4 max-w-sm w-full">
+                    <div className="w-9 h-9 rounded-xl bg-indigo-950/60 border border-indigo-700/60 flex items-center justify-center shrink-0">
+                      <div className="w-5 h-5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-zinc-100 truncate">
+                        Switching to {switchingCompanyName}...
+                      </div>
+                      <div className="text-[11px] font-mono text-zinc-400 mt-0.5">
+                        Loading members, teams, inbox &amp; policies
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {companyDropdownOpen && (
                 <>
@@ -5479,9 +6164,89 @@ export default function DashboardPage() {
           )}
 
           {/* =========================================================================
+              COMBINED VIEW HEADER: ORGANIZATION (COMPANY + MEMBERS + TEAMS)
+              Preserves the existing standalone company, members, and teams sections below.
+          ========================================================================= */}
+          {currentSection === 'organization' && (
+            <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-200 shrink-0">
+                  <IconBuilding className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h1 className="text-lg font-semibold tracking-tight text-zinc-100">
+                      Organization
+                    </h1>
+                    {company && (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/50 text-emerald-300 border border-emerald-800/60 truncate max-w-[200px]">
+                        {company.name}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Segmented Sub-Tab Switcher */}
+              <div className="inline-flex items-center p-1 rounded-xl bg-zinc-900 border border-zinc-800 shrink-0 self-start sm:self-auto">
+                {(
+                  [
+                    {
+                      id: 'company',
+                      label: 'Company',
+                      icon: <IconBuilding className="w-3.5 h-3.5" />,
+                      badge: company ? '●' : null,
+                      badgeClass: 'text-emerald-400 text-[10px]',
+                    },
+                    {
+                      id: 'members',
+                      label: 'Members',
+                      icon: <IconUsers className="w-3.5 h-3.5" />,
+                      badge: companyMembers.length > 0 ? String(companyMembers.length) : null,
+                      badgeClass: 'text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-300',
+                    },
+                    {
+                      id: 'teams',
+                      label: 'Teams',
+                      icon: <IconLayers className="w-3.5 h-3.5" />,
+                      badge: companyTeams.length > 0 ? String(companyTeams.length) : null,
+                      badgeClass: 'text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-300',
+                    },
+                    {
+                      id: 'roles',
+                      label: 'Roles',
+                      icon: <IconLock className="w-3.5 h-3.5" />,
+                      badge: customRoles.length > 0 ? String(customRoles.length) : null,
+                      badgeClass: 'text-[10px] font-mono px-1.5 py-0.2 rounded bg-indigo-950/70 text-indigo-300 border border-indigo-800/60',
+                    },
+                  ] as const
+                ).map((tab) => {
+                  const active = orgActiveTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setOrgActiveTab(tab.id)}
+                      className={`h-8 px-3 rounded-lg text-xs font-medium inline-flex items-center gap-2 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-zinc-800 text-white shadow-xs'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {tab.icon}
+                      <span>{tab.label}</span>
+                      {tab.badge && <span className={tab.badgeClass}>{tab.badge}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* =========================================================================
               VIEW 2: COMPANY PAGE (REGISTRATION & PDF UPLOAD TO PINECONE)
           ========================================================================= */}
-          {currentSection === 'company' && (
+          {(currentSection === 'company' || (currentSection === 'organization' && orgActiveTab === 'company')) && (
             <div className="space-y-6">
               {/* Alert Feedback */}
               {companyFeedback && (
@@ -6211,7 +6976,7 @@ export default function DashboardPage() {
           {/* =========================================================================
               VIEW: COMPANY MEMBERS & RBAC
           ========================================================================= */}
-          {currentSection === 'members' && (
+          {(currentSection === 'members' || (currentSection === 'organization' && orgActiveTab === 'members')) && (
             <div className="space-y-6 max-w-6xl">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
                 <div className="flex-1 min-w-0 pr-4">
@@ -6245,7 +7010,7 @@ export default function DashboardPage() {
                         type="button"
                         onClick={() => {
                           setEditingMember(null);
-                          setMemberForm({ name: '', email: '', password: '', role: 'employee' });
+                          setMemberForm({ name: '', email: '', password: '', role: 'employee', custom_role_id: '' });
                           setShowMemberPassword(false);
                           setShowAddMemberModal(true);
                         }}
@@ -6315,6 +7080,7 @@ export default function DashboardPage() {
                                 </div>
                               </td>
                               <td className="py-3.5 px-4">
+                                <div className="flex items-center gap-1.5 flex-wrap">
                                 {canManageCompany && m.role !== 'owner' && !(m.role === 'admin' && currentCompanyRole !== 'owner') ? (
                                   <select
                                     value={m.role}
@@ -6338,6 +7104,12 @@ export default function DashboardPage() {
                                     {m.role}
                                   </span>
                                 )}
+                                {m.custom_role_name && (
+                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-200 border border-indigo-700/70">
+                                    {m.custom_role_name}
+                                  </span>
+                                )}
+                                </div>
                               </td>
                               <td className="py-3.5 px-4">
                                 <span
@@ -6382,6 +7154,7 @@ export default function DashboardPage() {
                                             email: m.email,
                                             password: '',
                                             role: (m.role === 'admin' ? 'admin' : 'employee'),
+                                            custom_role_id: m.custom_role_id || '',
                                           });
                                           setShowMemberPassword(false);
                                           setShowAddMemberModal(true);
@@ -6502,7 +7275,7 @@ export default function DashboardPage() {
 
                       <div>
                         <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
-                          Role *
+                          Base Role *
                         </label>
                         <select
                           value={memberForm.role}
@@ -6512,6 +7285,27 @@ export default function DashboardPage() {
                           <option value="employee">Employee (Standard Access)</option>
                           <option value="admin">Admin (Can Manage Members &amp; Teams)</option>
                         </select>
+                      </div>
+
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
+                          Custom Role Override (Optional)
+                        </label>
+                        <select
+                          value={memberForm.custom_role_id}
+                          onChange={(e) => setMemberForm({ ...memberForm, custom_role_id: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 font-mono focus:border-indigo-500 focus:outline-none cursor-pointer"
+                        >
+                          <option value="">None (use base role defaults)</option>
+                          {customRoles.map((cr) => (
+                            <option key={cr.id} value={cr.id}>
+                              {cr.name}
+                            </option>
+                          ))}
+                        </select>
+                        <p className="text-[10px] text-zinc-500 mt-1">
+                          Assign a custom role (e.g. Billing Manager, Support Lead, Read-Only Auditor) to override module permissions.
+                        </p>
                       </div>
 
                       <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
@@ -6595,7 +7389,7 @@ export default function DashboardPage() {
           {/* =========================================================================
               VIEW: TEAMS & TEAM MEMBER ASSIGNMENT
           ========================================================================= */}
-          {currentSection === 'teams' && (
+          {(currentSection === 'teams' || (currentSection === 'organization' && orgActiveTab === 'teams')) && (
             <div className="space-y-6 max-w-6xl">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
                 <div className="flex-1 min-w-0 pr-4">
@@ -7228,6 +8022,361 @@ export default function DashboardPage() {
           )}
 
           {/* =========================================================================
+              VIEW: CUSTOM ROLES & GRANULAR PERMISSIONS (INSIDE ORGANIZATION PAGE)
+          ========================================================================= */}
+          {currentSection === 'organization' && orgActiveTab === 'roles' && (
+            <div className="space-y-6 max-w-6xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
+                <div>
+                  <h2 className="text-base font-semibold text-zinc-100">
+                    Roles &amp; Granular Permissions
+                  </h2>
+                  <p className="text-xs text-zinc-400 mt-0.5 max-w-2xl">
+                    Keep built-in Owner, Admin, and Employee roles or create custom roles like Billing Manager, Support Lead, and Read-Only Auditor with toggle-based module access.
+                  </p>
+                </div>
+                {currentCompanyRole === 'owner' && (
+                  <button
+                    type="button"
+                    onClick={handleOpenNewCustomRole}
+                    className="h-9 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <IconPlus className="w-3.5 h-3.5" />
+                    <span>New Custom Role</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Built-in System Roles */}
+              <div className="space-y-2.5">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                  Built-In System Roles (Fixed)
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {[
+                    {
+                      name: 'Owner',
+                      badge: 'Full Access',
+                      badgeCls: 'bg-amber-950/60 text-amber-300 border-amber-800/70',
+                      desc: 'Unrestricted access to every module, billing, audit logs, automation rules, and custom roles.',
+                    },
+                    {
+                      name: 'Admin',
+                      badge: 'Operations',
+                      badgeCls: 'bg-indigo-950/60 text-indigo-300 border-indigo-800/70',
+                      desc: 'Manages members, teams, inbox, policies, and analytics. Billing, roles, and audit logs reserved for Owner.',
+                    },
+                    {
+                      name: 'Employee',
+                      badge: 'Standard',
+                      badgeCls: 'bg-zinc-800 text-zinc-300 border-zinc-700',
+                      desc: 'Access to Overview and assigned Team Inboxes to read, note, and reply to conversations.',
+                    },
+                  ].map((sr) => (
+                    <div key={sr.name} className="p-4 rounded-xl bg-zinc-900/40 border border-zinc-800/80 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold text-zinc-100">{sr.name}</span>
+                        <span className={`text-[9px] font-mono uppercase px-2 py-0.5 rounded-full border ${sr.badgeCls}`}>
+                          {sr.badge}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-zinc-400 leading-relaxed">{sr.desc}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* One-Click Starter Templates (Owner Only) */}
+              {currentCompanyRole === 'owner' && rolePresets.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                    One-Click Custom Role Presets
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    {rolePresets.map((preset) => (
+                      <button
+                        key={preset.name}
+                        type="button"
+                        onClick={() => handleApplyRolePreset(preset)}
+                        className="p-4 rounded-xl bg-zinc-900/50 hover:bg-zinc-900 border border-zinc-800/80 hover:border-indigo-700/60 text-left space-y-1.5 transition-all cursor-pointer"
+                      >
+                        <div className="text-[9px] font-mono uppercase tracking-wider text-indigo-400">
+                          + Create From Preset
+                        </div>
+                        <div className="text-xs font-semibold text-zinc-100">{preset.name}</div>
+                        <p className="text-[11px] text-zinc-400 leading-relaxed">{preset.description}</p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Custom Roles List */}
+              <div className="space-y-2.5">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                  Custom Roles ({customRoles.length})
+                </div>
+                {loadingCustomRoles ? (
+                  <div className="py-8 text-center text-xs font-mono text-zinc-500 animate-pulse">
+                    Loading custom roles...
+                  </div>
+                ) : customRoles.length === 0 ? (
+                  <div className="p-8 rounded-2xl bg-zinc-900/30 border border-dashed border-zinc-800 text-center space-y-2">
+                    <h3 className="text-sm font-semibold text-zinc-200">No Custom Roles Created Yet</h3>
+                    <p className="text-xs text-zinc-400">
+                      Click a preset above or &ldquo;New Custom Role&rdquo; to define granular module permissions.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="rounded-xl bg-zinc-900/60 border border-zinc-800/80 overflow-hidden">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-zinc-800/80 bg-zinc-950/60 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                            <th className="py-3 px-4">Role</th>
+                            <th className="py-3 px-4">Description</th>
+                            <th className="py-3 px-4">Modules</th>
+                            <th className="py-3 px-4">Permissions</th>
+                            {currentCompanyRole === 'owner' && <th className="py-3 px-4 text-right">Actions</th>}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-zinc-800/60 text-xs">
+                          {customRoles.map((cr) => {
+                            const enabledKeys = Object.entries(cr.permissions || {})
+                              .filter(([, val]) => Boolean(val))
+                              .map(([k]) => k);
+                            return (
+                              <tr key={cr.id} className="hover:bg-zinc-900/80 transition-colors">
+                                <td className="py-3.5 px-4 font-semibold text-zinc-100 whitespace-nowrap">
+                                  {cr.name}
+                                </td>
+                                <td className="py-3.5 px-4 text-zinc-400 max-w-xs">
+                                  {cr.description || <span className="text-zinc-600 font-mono">—</span>}
+                                </td>
+                                <td className="py-3.5 px-4 whitespace-nowrap">
+                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/70">
+                                    {enabledKeys.length} / {permissionModules.length || enabledKeys.length}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4">
+                                  <div className="flex flex-wrap gap-1">
+                                    {enabledKeys.length === 0 ? (
+                                      <span className="text-[11px] font-mono text-zinc-500">None</span>
+                                    ) : (
+                                      enabledKeys.map((key) => {
+                                        const label = permissionModules.find((m) => m.key === key)?.label || key;
+                                        return (
+                                          <span
+                                            key={key}
+                                            className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-emerald-300"
+                                          >
+                                            ✓ {label}
+                                          </span>
+                                        );
+                                      })
+                                    )}
+                                  </div>
+                                </td>
+                                {currentCompanyRole === 'owner' && (
+                                  <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleEditCustomRole(cr)}
+                                        className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-mono cursor-pointer"
+                                      >
+                                        Edit
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteCustomRole(cr)}
+                                        className="px-2.5 py-1 rounded bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 text-[11px] font-mono cursor-pointer"
+                                      >
+                                        Delete
+                                      </button>
+                                    </div>
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* MODAL: Create / Edit Custom Role */}
+              {showCustomRoleModal && currentCompanyRole === 'owner' && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+                  <div className="w-full max-w-2xl bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4 my-8">
+                    <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+                      <div>
+                        <h2 className="text-base font-semibold text-zinc-100">
+                          {editingCustomRole ? `Edit Role: ${editingCustomRole.name}` : 'Create Custom Role'}
+                        </h2>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          Toggle granular module access controls for this role.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomRoleModal(false)}
+                        className="text-zinc-400 hover:text-white text-sm cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleSaveCustomRole} className="space-y-4 text-xs">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-mono uppercase text-zinc-400 mb-1">
+                            Role Name *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            placeholder="e.g. Billing Manager, Support Lead"
+                            value={customRoleForm.name}
+                            onChange={(e) => setCustomRoleForm((f) => ({ ...f, name: e.target.value }))}
+                            className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-mono uppercase text-zinc-400 mb-1">
+                            Badge Color
+                          </label>
+                          <select
+                            value={customRoleForm.color}
+                            onChange={(e) => setCustomRoleForm((f) => ({ ...f, color: e.target.value }))}
+                            className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none cursor-pointer"
+                          >
+                            <option value="indigo">Indigo</option>
+                            <option value="emerald">Emerald</option>
+                            <option value="amber">Amber</option>
+                            <option value="sky">Sky</option>
+                            <option value="violet">Violet</option>
+                            <option value="rose">Rose</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-mono uppercase text-zinc-400 mb-1">
+                          Description (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Brief summary of this role's responsibilities"
+                          value={customRoleForm.description}
+                          onChange={(e) => setCustomRoleForm((f) => ({ ...f, description: e.target.value }))}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+                            Module Permissions
+                          </span>
+                          <div className="flex items-center gap-2 text-[10px] font-mono">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCustomRoleForm((f) => ({
+                                  ...f,
+                                  permissions: Object.fromEntries(permissionModules.map((m) => [m.key, true])),
+                                }))
+                              }
+                              className="text-indigo-400 hover:underline cursor-pointer"
+                            >
+                              Enable All
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCustomRoleForm((f) => ({
+                                  ...f,
+                                  permissions: Object.fromEntries(permissionModules.map((m) => [m.key, false])),
+                                }))
+                              }
+                              className="text-zinc-400 hover:underline cursor-pointer"
+                            >
+                              Clear All
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {permissionModules.map((mod) => {
+                            const enabled = Boolean(customRoleForm.permissions[mod.key]);
+                            return (
+                              <label
+                                key={mod.key}
+                                className={`p-2.5 rounded-lg border flex items-start justify-between gap-2 cursor-pointer transition-colors ${
+                                  enabled
+                                    ? 'bg-indigo-950/25 border-indigo-600/60'
+                                    : 'bg-zinc-900/50 border-zinc-800 hover:border-zinc-700'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-medium text-zinc-100 text-xs">{mod.label}</span>
+                                    <span className="text-[9px] font-mono text-zinc-500 uppercase">
+                                      {mod.group}
+                                    </span>
+                                  </div>
+                                  <p className="text-[10px] text-zinc-400 mt-0.5 leading-snug">
+                                    {mod.description}
+                                  </p>
+                                </div>
+                                <input
+                                  type="checkbox"
+                                  checked={enabled}
+                                  onChange={(e) =>
+                                    setCustomRoleForm((f) => ({
+                                      ...f,
+                                      permissions: { ...f.permissions, [mod.key]: e.target.checked },
+                                    }))
+                                  }
+                                  className="mt-0.5 accent-indigo-500 shrink-0"
+                                />
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-800">
+                        <button
+                          type="button"
+                          onClick={() => setShowCustomRoleModal(false)}
+                          className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingCustomRole}
+                          className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                        >
+                          {savingCustomRole
+                            ? 'Saving...'
+                            : editingCustomRole
+                            ? 'Update Role'
+                            : 'Create Role'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* =========================================================================
               VIEW: CONNECTED EMAILS (PER-COMPANY UNIPILE ACCOUNTS)
           ========================================================================= */}
           {currentSection === 'connected-emails' && (
@@ -7245,28 +8394,45 @@ export default function DashboardPage() {
               ) : (
                 <>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
-                <div className="flex-1 min-w-0 pr-4">
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
-                      Connected Emails
-                    </h1>
-                    {company && (
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-400 border border-emerald-800/80">
-                        🔒 KEYS_HASH Encrypted
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-zinc-400 mt-1 max-w-2xl leading-relaxed">
-                    First configure your Unipile workspace credentials (Step 1), then connect individual email mailboxes with their own Account IDs (Step 2).
-                  </p>
-                </div>
+                <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+                  Connected Emails
+                </h1>
 
                 {company && (
-                  <div className="flex items-center gap-2.5 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <div className="inline-flex items-center p-1 rounded-xl bg-zinc-900 border border-zinc-800">
+                      <button
+                        type="button"
+                        onClick={() => setConnectedEmailsSubTab('mailboxes')}
+                        className={`h-7 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                          connectedEmailsSubTab === 'mailboxes'
+                            ? 'bg-zinc-800 text-white shadow-xs'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        Accounts
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConnectedEmailsSubTab('campaigns')}
+                        className={`h-7 px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                          connectedEmailsSubTab === 'campaigns'
+                            ? 'bg-zinc-800 text-white shadow-xs'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        <span>Campaigns</span>
+                        {campaigns.length > 0 && (
+                          <span className="text-[10px] font-mono px-1.5 rounded bg-indigo-950/70 text-indigo-300">
+                            {campaigns.length}
+                          </span>
+                        )}
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={() => { if (token && company) loadMembersAndTeams(company.id, token); }}
-                      className="h-9 px-3.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                      className="h-9 px-3 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <IconRefresh className="w-3.5 h-3.5" />
                       <span>Refresh</span>
@@ -7275,63 +8441,40 @@ export default function DashboardPage() {
                 )}
               </div>
 
+              {connectedEmailsSubTab === 'mailboxes' && (
+                <div className="space-y-5">
               {company && currentCompanyRole === 'owner' && (
-                <div className="p-4 rounded-xl bg-zinc-900/60 border border-sky-500/25 space-y-2.5">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-semibold">
-                          Real-Time Webhook
-                        </span>
-                        <h2 className="text-sm font-semibold text-zinc-100">
-                          Your Unique Unipile Webhook URL
-                        </h2>
-                      </div>
-                      <p className="text-[11px] text-zinc-400 mt-1">
-                        Paste this URL in <strong className="text-zinc-200">Unipile Dashboard v2 → Development → Webhooks → + Add endpoint</strong> and subscribe to <code className="text-sky-300">mail_received</code>.
-                      </p>
-                    </div>
-                    {unipileSettings?.webhook_url && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(unipileSettings.webhook_url!);
-                          setCopiedWebhook(true);
-                          toast.success('Unique webhook URL copied!');
-                          setTimeout(() => setCopiedWebhook(false), 2000);
-                        }}
-                        className="h-8 px-3 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-200 text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-auto"
-                      >
-                        {copiedWebhook ? <IconCheck className="w-3.5 h-3.5 text-emerald-400" /> : <IconCopy className="w-3.5 h-3.5" />}
-                        <span>{copiedWebhook ? 'Copied' : 'Copy Webhook URL'}</span>
-                      </button>
-                    )}
+                <div className="px-4 py-3 rounded-xl bg-zinc-900/60 border border-zinc-800 flex flex-col sm:flex-row sm:items-center gap-3">
+                  <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400 shrink-0">
+                    Webhook URL
+                  </span>
+                  <div className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 font-mono text-[11px] text-zinc-200 truncate select-all">
+                    {unipileSettings?.webhook_url || 'Generating...'}
                   </div>
-                  <div className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 font-mono text-[11px] text-sky-300 break-all select-all">
-                    {unipileSettings?.webhook_url || 'Generating your unique webhook URL...'}
-                  </div>
+                  {unipileSettings?.webhook_url && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(unipileSettings.webhook_url!);
+                        setCopiedWebhook(true);
+                        toast.success('Webhook URL copied!');
+                        setTimeout(() => setCopiedWebhook(false), 2000);
+                      }}
+                      className="h-8 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      {copiedWebhook ? <IconCheck className="w-3.5 h-3.5 text-emerald-400" /> : <IconCopy className="w-3.5 h-3.5" />}
+                      <span>{copiedWebhook ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  )}
                 </div>
               )}
 
               {company && (
-                <div className="p-5 rounded-xl bg-zinc-900/50 border border-indigo-500/25 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-zinc-800/70">
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold">
-                          Step 1
-                        </span>
-                        <h2 className="text-sm font-semibold text-zinc-100">
-                          Unipile Accounts ({unipileAccounts.length})
-                        </h2>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-950 text-zinc-400 border border-zinc-800">
-                          Workspace DSN &amp; API Key
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-zinc-400 mt-1">
-                        Shared Unipile app credentials (<code className="text-zinc-300">DSN URL</code> + <code className="text-zinc-300">API Key</code>) used by your connected mailboxes.
-                      </p>
-                    </div>
+                <div className="p-5 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <h2 className="text-sm font-semibold text-zinc-100">
+                      Unipile Accounts ({unipileAccounts.length})
+                    </h2>
                     {currentCompanyRole === 'owner' && (
                       <button
                         type="button"
@@ -7384,75 +8527,88 @@ export default function DashboardPage() {
                       )}
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      {unipileAccounts.map((ua) => (
-                        <div
-                          key={ua.id}
-                          className="p-4 rounded-xl bg-zinc-950/70 border border-zinc-800/80 space-y-3"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <span className="text-xs font-semibold text-zinc-100 truncate">{ua.account_name}</span>
-                                <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-950/60 text-emerald-400 border border-emerald-800/70">
-                                  ● {ua.status}
-                                </span>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {currentCompanyRole === 'owner' && (
-                                <>
-                                  <button
-                                    type="button"
-                                    disabled={testingUnipileAccountId === ua.id}
-                                    onClick={() => handleTestUnipileAccount(ua.id)}
-                                    className="px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-[10px] font-mono transition-colors cursor-pointer disabled:opacity-50"
-                                  >
-                                    {testingUnipileAccountId === ua.id ? 'Testing...' : 'Test Ping'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingUnipileAccount(ua);
-                                      setUnipileAccountForm({
-                                        account_name: ua.account_name,
-                                        unipile_account_id: ua.unipile_account_id,
-                                        unipile_dsn: ua.unipile_dsn,
-                                        unipile_api_key: '',
-                                      });
-                                      setShowUnipileAccountKey(false);
-                                      setShowAddUnipileAccountModal(true);
-                                    }}
-                                    className="px-2 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-[10px] font-mono transition-colors cursor-pointer"
-                                  >
-                                    Edit
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setUnipileAccountToDelete(ua)}
-                                    className="p-1 rounded hover:bg-rose-950/40 text-zinc-500 hover:text-rose-400 transition-colors cursor-pointer"
-                                    title="Remove Unipile account"
-                                  >
-                                    <IconTrash className="w-3.5 h-3.5" />
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-2 text-[10px] font-mono">
-                            <div className="p-2 rounded bg-zinc-900/70 border border-zinc-800/70">
-                              <span className="text-zinc-500 uppercase block text-[9px]">DSN URL</span>
-                              <span className="text-zinc-200 truncate block mt-0.5">{ua.unipile_dsn}</span>
-                            </div>
-                            <div className="p-2 rounded bg-zinc-900/70 border border-zinc-800/70">
-                              <span className="text-zinc-500 uppercase block text-[9px]">API Key (Hashed &amp; Encrypted)</span>
-                              <span className="text-zinc-200 truncate block mt-0.5">{ua.api_key_hint}</span>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
+                    <div className="rounded-xl bg-zinc-950/70 border border-zinc-800/80 overflow-hidden">
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="border-b border-zinc-800/80 bg-zinc-950 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                              <th className="py-3 px-4">Account Name</th>
+                              <th className="py-3 px-4">Status</th>
+                              <th className="py-3 px-4">API Version</th>
+                              {currentCompanyRole === 'owner' && <th className="py-3 px-4 text-right">Actions</th>}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-zinc-800/60 text-xs">
+                            {unipileAccounts.map((ua) => (
+                              <tr key={ua.id} className="hover:bg-zinc-900/70 transition-colors">
+                                <td className="py-3.5 px-4 font-semibold text-zinc-100 whitespace-nowrap">
+                                  {ua.account_name}
+                                </td>
+                                <td className="py-3.5 px-4 whitespace-nowrap">
+                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-400 border border-emerald-800/70">
+                                    ● {ua.status}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4 font-mono text-[11px] whitespace-nowrap">
+                                  <span className="px-2 py-0.5 rounded bg-indigo-950/60 border border-indigo-800/60 text-indigo-300 text-[10px]">
+                                    Unipile v2
+                                  </span>
+                                </td>
+                                {currentCompanyRole === 'owner' && (
+                                  <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenImportUnipileAccounts(ua)}
+                                        className="px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono font-semibold transition-colors cursor-pointer"
+                                        title="Fetch existing accounts from Unipile v2 and import them"
+                                      >
+                                        ↓ Fetch &amp; Import
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={testingUnipileAccountId === ua.id}
+                                        onClick={() => handleTestUnipileAccount(ua.id)}
+                                        className="px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-[10px] font-mono transition-colors cursor-pointer disabled:opacity-50"
+                                      >
+                                        {testingUnipileAccountId === ua.id ? 'Testing...' : 'Test Ping'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingUnipileAccount(ua);
+                                          setUnipileAccountForm({
+                                            account_name: ua.account_name,
+                                            unipile_account_id: ua.unipile_account_id,
+                                            unipile_dsn: ua.unipile_dsn,
+                                            unipile_api_key: '',
+                                          });
+                                          setShowUnipileAccountKey(false);
+                                          setShowAddUnipileAccountModal(true);
+                                        }}
+                                        className="px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-[10px] font-mono transition-colors cursor-pointer"
+                                      >
+                                        Edit
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setDeleteUnipileConfirmText('');
+                                          setUnipileAccountToDelete(ua);
+                                        }}
+                                        className="p-1.5 rounded hover:bg-rose-950/40 text-zinc-500 hover:text-rose-400 transition-colors cursor-pointer"
+                                        title="Remove Unipile account"
+                                      >
+                                        <IconTrash className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </td>
+                                )}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -7471,41 +8627,18 @@ export default function DashboardPage() {
                   </button>
                 </div>
               ) : (
-                <div className="p-5 rounded-xl bg-zinc-900/50 border border-emerald-500/25 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-zinc-800/70">
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">
-                          Step 2
-                        </span>
-                        <h2 className="text-sm font-semibold text-zinc-100">
-                          Connected Email Mailboxes ({connectedEmails.length})
-                        </h2>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-950 text-zinc-400 border border-zinc-800">
-                          Per-Email Account ID
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-zinc-400 mt-1">
-                        Individual email addresses linked to a Unipile Account above, each with its own <code className="text-zinc-300">acc_...</code> ID.
-                      </p>
-                    </div>
-                    {currentCompanyRole === 'owner' && (
+                <div className="p-5 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <h2 className="text-sm font-semibold text-zinc-100">
+                      Mailboxes ({connectedEmails.length})
+                    </h2>
+                    {currentCompanyRole === 'owner' && unipileAccounts.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setEditingConnectedEmail(null);
-                          setConnectedEmailForm({
-                            label: '',
-                            email_address: '',
-                            unipile_account_ref_id: unipileAccounts[0]?.id || '',
-                            unipile_account_id: '',
-                          });
-                          setShowAddConnectedEmailModal(true);
-                        }}
-                        className="h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-auto"
+                        onClick={() => handleOpenImportUnipileAccounts(unipileAccounts[0])}
+                        className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                       >
-                        <IconPlus className="w-3.5 h-3.5" />
-                        <span>Connect Email</span>
+                        <span>↓ Import</span>
                       </button>
                     )}
                   </div>
@@ -7520,121 +8653,329 @@ export default function DashboardPage() {
                     <IconMailOpen className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className="text-sm font-semibold text-zinc-200">No Connected Emails Yet</h3>
+                    <h3 className="text-sm font-semibold text-zinc-200">No Imported Accounts Yet</h3>
                     <p className="text-xs text-zinc-400 mt-1 max-w-sm mx-auto">
                       {currentCompanyRole === 'owner'
-                        ? `Connect an email mailbox for ${company.name} using its Unipile Account ID (acc_...).`
-                        : `Only the company owner can connect email accounts for ${company.name}.`}
+                        ? `Fetch existing accounts directly from your connected Unipile v2 account.`
+                        : `Only the company owner can import accounts for ${company.name}.`}
                     </p>
                   </div>
-                  {currentCompanyRole === 'owner' && (
+                  {currentCompanyRole === 'owner' && unipileAccounts.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setConnectedEmailForm({
-                          label: '',
-                          email_address: '',
-                          unipile_account_ref_id: unipileAccounts[0]?.id || '',
-                          unipile_account_id: '',
-                        });
-                        setShowAddConnectedEmailModal(true);
-                      }}
+                      onClick={() => handleOpenImportUnipileAccounts(unipileAccounts[0])}
                       className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5"
                     >
-                      <IconPlus className="w-3.5 h-3.5" />
-                      <span>Connect First Email</span>
+                      <span>↓ Fetch &amp; Import from Unipile v2</span>
                     </button>
                   )}
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {connectedEmails.map((ce) => (
-                    <div
-                      key={ce.id}
-                      className="p-4 rounded-xl bg-zinc-950/70 border border-zinc-800/80 hover:border-zinc-700/80 transition-all space-y-3"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-sm font-semibold text-zinc-100 truncate">
-                              {ce.label || ce.email_address}
-                            </span>
-                            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-400 border border-emerald-800/70">
-                              ● {ce.status}
-                            </span>
-                          </div>
-                          <div className="text-xs font-mono text-emerald-300 mt-0.5 truncate">
-                            {ce.email_address}
-                          </div>
-                          {ce.unipile_account_ref_id && (
-                            <div className="text-[10px] font-mono text-zinc-500 mt-0.5 truncate">
-                              Engine: {unipileAccounts.find((u) => u.id === ce.unipile_account_ref_id)?.account_name || 'Unipile'}
-                            </div>
-                          )}
-                        </div>
+                <div className="rounded-xl bg-zinc-950/70 border border-zinc-800/80 overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-zinc-800/80 bg-zinc-950 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                          <th className="py-3 px-4">Email</th>
+                          <th className="py-3 px-4">Account Name</th>
+                          <th className="py-3 px-4">Routed Teams</th>
+                          {currentCompanyRole === 'owner' && <th className="py-3 px-4 text-right">Actions</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-800/60 text-xs">
+                        {connectedEmails.map((ce) => {
+                          const activeIds =
+                            Array.isArray(ce.team_ids) && ce.team_ids.length > 0
+                              ? ce.team_ids
+                              : ce.team_id
+                              ? [ce.team_id]
+                              : [];
+                          const displayEmail =
+                            ce.email_address.endsWith('@unipile.local') && ce.label && ce.label.includes('@')
+                              ? ce.label
+                              : ce.email_address;
+                          const linkedAccountName =
+                            unipileAccounts.find((u) => u.id === ce.unipile_account_ref_id)?.account_name || 'Unipile';
+                          return (
+                            <tr key={ce.id} className="hover:bg-zinc-900/70 transition-colors">
+                              <td className="py-3.5 px-4 font-mono text-xs text-emerald-300 font-medium whitespace-nowrap">
+                                {displayEmail}
+                              </td>
+                              <td
+                                className="py-3.5 px-4 font-medium text-zinc-100 whitespace-nowrap"
+                                title={ce.unipile_account_id}
+                              >
+                                {linkedAccountName}
+                              </td>
+                              <td className="py-3.5 px-4">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {companyTeams.map((t) => {
+                                    const isSelected = activeIds.includes(t.id);
+                                    return (
+                                      <button
+                                        key={t.id}
+                                        type="button"
+                                        disabled={currentCompanyRole !== 'owner'}
+                                        onClick={async () => {
+                                          if (!token || !company || currentCompanyRole !== 'owner') return;
+                                          const nextTeamIds = isSelected
+                                            ? activeIds.filter((id) => id !== t.id)
+                                            : [...activeIds, t.id];
+                                          const res = await updateConnectedEmail(
+                                            company.id,
+                                            ce.id,
+                                            { team_ids: nextTeamIds },
+                                            token
+                                          );
+                                          if (res.success && res.connectedEmail) {
+                                            setConnectedEmails((prev) =>
+                                              prev.map((item) => (item.id === ce.id ? res.connectedEmail! : item))
+                                            );
+                                            toast.success(
+                                              isSelected
+                                                ? `Removed ${t.name} from ${ce.email_address}`
+                                                : `Added ${t.name} for ${ce.email_address}`
+                                            );
+                                          } else {
+                                            toast.error(res.error || 'Failed to update team routing.');
+                                          }
+                                        }}
+                                        className={`px-2 py-0.5 rounded-full text-[10px] font-medium border transition-colors cursor-pointer disabled:cursor-default ${
+                                          isSelected
+                                            ? 'bg-indigo-600/25 border-indigo-500/60 text-indigo-200'
+                                            : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                                        }`}
+                                      >
+                                        {isSelected ? '✓ ' : '+ '}{t.name}
+                                      </button>
+                                    );
+                                  })}
+                                  {companyTeams.length === 0 && (
+                                    <span className="text-[11px] text-zinc-500 font-mono">No teams</span>
+                                  )}
+                                </div>
+                              </td>
+                              {currentCompanyRole === 'owner' && (
+                                <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingConnectedEmail(ce);
+                                        setConnectedEmailForm({
+                                          label: ce.label || '',
+                                          email_address: ce.email_address,
+                                          unipile_account_ref_id: ce.unipile_account_ref_id || unipileAccounts[0]?.id || '',
+                                          unipile_account_id: ce.unipile_account_id || '',
+                                          team_ids: activeIds,
+                                        });
+                                        setShowAddConnectedEmailModal(true);
+                                      }}
+                                      className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-mono transition-colors cursor-pointer"
+                                    >
+                                      Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConnectedEmailToDelete(ce)}
+                                      className="p-1.5 rounded-lg hover:bg-rose-950/40 text-zinc-500 hover:text-rose-400 transition-colors cursor-pointer"
+                                      title="Disconnect email"
+                                    >
+                                      <IconTrash className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+                </div>
+              )}
+                </div>
+              )}
 
-                        {currentCompanyRole === 'owner' && (
-                          <div className="flex items-center gap-1.5 shrink-0">
+              {/* MODAL: Import Existing Accounts from Unipile v2 */}
+              {showImportUnipileModal && importSourceAccount && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-2xl bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4">
+                    <div className="flex items-start justify-between gap-3 pb-3 border-b border-zinc-800">
+                      <div>
+                        <h2 className="text-base font-semibold text-zinc-100">
+                          Import Accounts from Unipile v2
+                        </h2>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          Fetched from <span className="text-zinc-200 font-medium">{importSourceAccount.account_name}</span>. Select accounts to import as connected mailboxes.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowImportUnipileModal(false)}
+                        className="text-zinc-400 hover:text-white p-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    {loadingImportAccounts ? (
+                      <div className="py-10 flex items-center justify-center gap-2 text-xs font-mono text-zinc-400">
+                        <div className="w-4 h-4 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" />
+                        <span>Fetching connected accounts from Unipile v2 API...</span>
+                      </div>
+                    ) : importAccountsError ? (
+                      <div className="p-4 rounded-xl bg-rose-950/30 border border-rose-800/60 text-xs font-mono text-rose-300 space-y-2">
+                        <div>{importAccountsError}</div>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenImportUnipileAccounts(importSourceAccount)}
+                          className="px-3 py-1 rounded bg-zinc-900 border border-zinc-700 text-zinc-200 text-[11px] cursor-pointer"
+                        >
+                          ↻ Retry
+                        </button>
+                      </div>
+                    ) : importAccountsList.length === 0 ? (
+                      <div className="py-10 text-center text-xs text-zinc-400">
+                        No connected accounts found in this Unipile v2 workspace yet.
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between text-[11px] font-mono">
+                          <span className="text-zinc-400">
+                            Found {importAccountsList.length} account{importAccountsList.length === 1 ? '' : 's'}
+                          </span>
+                          <div className="flex items-center gap-3">
                             <button
                               type="button"
                               onClick={() => {
-                                setEditingConnectedEmail(ce);
-                                setConnectedEmailForm({
-                                  label: ce.label || '',
-                                  email_address: ce.email_address,
-                                  unipile_account_ref_id: ce.unipile_account_ref_id || unipileAccounts[0]?.id || '',
-                                  unipile_account_id: ce.unipile_account_id || '',
-                                });
-                                setShowAddConnectedEmailModal(true);
+                                const existingIds = new Set(connectedEmails.map((ce) => ce.unipile_account_id));
+                                setSelectedImportAccountIds(
+                                  importAccountsList.filter((a) => !existingIds.has(a.id)).map((a) => a.id)
+                                );
                               }}
-                              className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-mono transition-colors cursor-pointer"
+                              className="text-indigo-400 hover:underline cursor-pointer"
                             >
-                              Edit
+                              Select New
                             </button>
                             <button
                               type="button"
-                              onClick={() => setConnectedEmailToDelete(ce)}
-                              className="p-1.5 rounded-lg hover:bg-rose-950/40 text-zinc-500 hover:text-rose-400 transition-colors cursor-pointer"
-                              title="Disconnect email"
+                              onClick={() => setSelectedImportAccountIds([])}
+                              className="text-zinc-400 hover:underline cursor-pointer"
                             >
-                              <IconTrash className="w-4 h-4" />
+                              Clear
                             </button>
                           </div>
-                        )}
-                      </div>
+                        </div>
 
-                      <div className="grid grid-cols-2 gap-2.5 text-[11px] font-mono pt-2 border-t border-zinc-800/70">
-                        <div className="p-2 rounded bg-zinc-900/70 border border-zinc-800/70">
-                          <span className="text-[9px] text-zinc-500 uppercase block">Unipile Account ID</span>
-                          <span className="text-zinc-200 truncate block mt-0.5">{ce.unipile_account_id}</span>
+                        <div className="rounded-xl border border-zinc-800 overflow-hidden max-h-72 overflow-y-auto">
+                          <table className="w-full text-left border-collapse">
+                            <thead>
+                              <tr className="border-b border-zinc-800 bg-zinc-900/70 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                                <th className="py-2.5 px-3 w-8"></th>
+                                <th className="py-2.5 px-3">Provider</th>
+                                <th className="py-2.5 px-3">Name / Email</th>
+                                <th className="py-2.5 px-3">Account ID</th>
+                                <th className="py-2.5 px-3 text-right">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-zinc-800/60 text-xs">
+                              {importAccountsList.map((acc) => {
+                                const alreadyImported = connectedEmails.some(
+                                  (ce) => ce.unipile_account_id === acc.id
+                                );
+                                const checked = selectedImportAccountIds.includes(acc.id);
+                                return (
+                                  <tr
+                                    key={acc.id}
+                                    onClick={() => {
+                                      if (alreadyImported) return;
+                                      setSelectedImportAccountIds((prev) =>
+                                        prev.includes(acc.id)
+                                          ? prev.filter((id) => id !== acc.id)
+                                          : [...prev, acc.id]
+                                      );
+                                    }}
+                                    className={`transition-colors ${
+                                      alreadyImported
+                                        ? 'opacity-55'
+                                        : 'hover:bg-zinc-900/70 cursor-pointer'
+                                    }`}
+                                  >
+                                    <td className="py-2.5 px-3">
+                                      <input
+                                        type="checkbox"
+                                        disabled={alreadyImported}
+                                        checked={alreadyImported || checked}
+                                        onChange={() => {}}
+                                        className="accent-indigo-500"
+                                      />
+                                    </td>
+                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                      <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-indigo-950/60 border border-indigo-800/60 text-indigo-300">
+                                        {acc.provider}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      <div className="font-medium text-zinc-100">{acc.name}</div>
+                                      {acc.email && (
+                                        <div className="text-[11px] font-mono text-zinc-400">{acc.email}</div>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-mono text-[10px] text-zinc-400 whitespace-nowrap">
+                                      {acc.id}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                      {alreadyImported ? (
+                                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 border border-emerald-800/70 text-emerald-400">
+                                          Imported
+                                        </span>
+                                      ) : (
+                                        <span className="text-[10px] font-mono text-zinc-500">
+                                          {acc.status}
+                                        </span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
                         </div>
-                        <div className="p-2 rounded bg-zinc-900/70 border border-zinc-800/70">
-                          <span className="text-[9px] text-zinc-500 uppercase block">API Key</span>
-                          <span className="text-zinc-200 truncate block mt-0.5">{ce.unipile_key_hint}</span>
-                        </div>
-                      </div>
+                      </>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-800">
+                      <button
+                        type="button"
+                        onClick={() => setShowImportUnipileModal(false)}
+                        className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={importingAccounts || selectedImportAccountIds.length === 0}
+                        onClick={handleImportSelectedUnipileAccounts}
+                        className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {importingAccounts
+                          ? 'Importing...'
+                          : `Import Selected (${selectedImportAccountIds.length})`}
+                      </button>
                     </div>
-                  ))}
-                </div>
-              )}
+                  </div>
                 </div>
               )}
 
-              {/* MODAL: Connect / Edit Email */}
-              {showAddConnectedEmailModal && (
+              {/* MODAL: Delete Connected Email Confirmation */}
+              {editingConnectedEmail && showAddConnectedEmailModal && (
                 <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
                   <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4">
                     <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
-                      <div>
-                        <h2 className="text-base font-semibold text-zinc-100">
-                          {editingConnectedEmail ? 'Edit Connected Email' : 'Connect Email Account'}
-                        </h2>
-                        <p className="text-xs text-zinc-400 mt-0.5">
-                          {editingConnectedEmail
-                            ? `Update email details or linked Unipile account for ${company?.name}.`
-                            : `Link an email account to a Unipile account for ${company?.name}.`}
-                        </p>
-                      </div>
+                      <h2 className="text-base font-semibold text-zinc-100">Edit Connected Mailbox</h2>
                       <button
                         type="button"
                         onClick={() => {
@@ -7646,112 +8987,67 @@ export default function DashboardPage() {
                         ✕
                       </button>
                     </div>
-
                     <form onSubmit={handleSaveConnectedEmail} className="space-y-3.5 text-xs">
                       <div>
-                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
-                          Link to Unipile Account *
-                        </label>
-                        {unipileAccounts.length === 0 ? (
-                          <div className="p-3 rounded-lg bg-zinc-900 border border-amber-900/60 text-amber-300 flex items-center justify-between gap-2">
-                            <span>⚠️ Add a Unipile account first.</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowAddConnectedEmailModal(false);
-                                setShowAddUnipileAccountModal(true);
-                              }}
-                              className="text-amber-200 underline font-medium hover:text-white shrink-0 cursor-pointer"
-                            >
-                              Add Unipile Account →
-                            </button>
-                          </div>
-                        ) : (
-                          <select
-                            required
-                            value={connectedEmailForm.unipile_account_ref_id || unipileAccounts[0]?.id || ''}
-                            onChange={(e) => setConnectedEmailForm({ ...connectedEmailForm, unipile_account_ref_id: e.target.value })}
-                            className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 font-mono focus:border-indigo-500 focus:outline-none cursor-pointer"
-                          >
-                            {unipileAccounts.map((ua) => (
-                              <option key={ua.id} value={ua.id}>
-                                {ua.account_name} ({ua.unipile_dsn})
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </div>
-
-                      <div>
-                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
-                          Unipile Account ID (for this email) *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          placeholder="e.g. acc_01m8rhy9gefk3vb6nbmwxfybz5"
-                          value={connectedEmailForm.unipile_account_id}
-                          onChange={(e) => setConnectedEmailForm({ ...connectedEmailForm, unipile_account_id: e.target.value })}
-                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
-                          Label (Optional)
-                        </label>
-                        <input
-                          type="text"
-                          placeholder="e.g. Support Inbox, Sales Outreach"
-                          value={connectedEmailForm.label}
-                          onChange={(e) => setConnectedEmailForm({ ...connectedEmailForm, label: e.target.value })}
-                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
-                          Email Address *
-                        </label>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">Email Address *</label>
                         <input
                           type="email"
                           required
-                          placeholder="support@company.com"
                           value={connectedEmailForm.email_address}
                           onChange={(e) => setConnectedEmailForm({ ...connectedEmailForm, email_address: e.target.value })}
-                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 font-mono focus:border-indigo-500 focus:outline-none"
                         />
                       </div>
-
-                      <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                      <div>
+                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1.5">Routed Teams</label>
+                        <div className="flex flex-wrap gap-1.5 p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
+                          {companyTeams.map((t) => {
+                            const checked = connectedEmailForm.team_ids.includes(t.id);
+                            return (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => {
+                                  const next = checked
+                                    ? connectedEmailForm.team_ids.filter((id) => id !== t.id)
+                                    : [...connectedEmailForm.team_ids, t.id];
+                                  setConnectedEmailForm({ ...connectedEmailForm, team_ids: next });
+                                }}
+                                className={`px-2.5 py-1 rounded-md text-xs font-medium border cursor-pointer ${
+                                  checked
+                                    ? 'bg-indigo-600/30 border-indigo-500 text-indigo-100'
+                                    : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                {checked ? '✓ ' : '+ '}{t.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-800">
                         <button
                           type="button"
-                          onClick={() => setShowAddConnectedEmailModal(false)}
+                          onClick={() => {
+                            setShowAddConnectedEmailModal(false);
+                            setEditingConnectedEmail(null);
+                          }}
                           className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 font-medium cursor-pointer"
                         >
                           Cancel
                         </button>
                         <button
                           type="submit"
-                          disabled={savingConnectedEmail || unipileAccounts.length === 0}
-                          className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition-colors disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                          disabled={savingConnectedEmail}
+                          className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer disabled:opacity-50"
                         >
-                          {savingConnectedEmail ? (
-                            <>
-                              <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                              <span>Linking...</span>
-                            </>
-                          ) : (
-                            <span>Save Connected Email</span>
-                          )}
+                          {savingConnectedEmail ? 'Saving...' : 'Save Changes'}
                         </button>
                       </div>
                     </form>
                   </div>
                 </div>
               )}
-
-              {/* MODAL: Delete Connected Email Confirmation */}
               {connectedEmailToDelete && (
                 <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
                   <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-5">
@@ -7807,8 +9103,8 @@ export default function DashboardPage() {
                         </h2>
                         <p className="text-xs text-zinc-400 mt-0.5">
                           {editingUnipileAccount
-                            ? `Update Unipile credentials for ${company?.name}.`
-                            : `Configure Unipile DSN & API Key for ${company?.name}.`}
+                            ? `Update Unipile v2 credentials for ${company?.name}.`
+                            : `Connect your Unipile v2 API Key for ${company?.name}.`}
                         </p>
                       </div>
                       <button
@@ -7838,18 +9134,9 @@ export default function DashboardPage() {
                         />
                       </div>
 
-                      <div>
-                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
-                          Unipile DSN URL *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          placeholder="https://api1.unipile.com:13111"
-                          value={unipileAccountForm.unipile_dsn}
-                          onChange={(e) => setUnipileAccountForm({ ...unipileAccountForm, unipile_dsn: e.target.value })}
-                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
-                        />
+                      <div className="px-3 py-2 rounded-lg bg-indigo-950/30 border border-indigo-800/60 flex items-center justify-between text-[11px] font-mono">
+                        <span className="text-zinc-400 uppercase text-[10px]">API Version</span>
+                        <span className="text-indigo-300 font-semibold">Unipile v2</span>
                       </div>
 
                       <div>
@@ -7921,15 +9208,27 @@ export default function DashboardPage() {
                       <div className="space-y-1">
                         <h3 className="text-sm font-semibold text-zinc-100">Remove Unipile Account</h3>
                         <p className="text-xs text-zinc-400 leading-relaxed">
-                          Are you sure you want to remove <span className="font-semibold text-zinc-200">{unipileAccountToDelete.account_name}</span> ({unipileAccountToDelete.unipile_account_id})?
+                          Are you sure you want to remove <span className="font-semibold text-zinc-200">{unipileAccountToDelete.account_name}</span>?
+                          Type <code className="px-1.5 py-0.5 rounded bg-rose-950/60 border border-rose-800/60 text-rose-300 font-mono">delete</code> below to confirm.
                         </p>
                       </div>
                     </div>
 
+                    <input
+                      type="text"
+                      placeholder='Type "delete" to confirm'
+                      value={deleteUnipileConfirmText}
+                      onChange={(e) => setDeleteUnipileConfirmText(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-rose-500 focus:outline-none"
+                    />
+
                     <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
                       <button
                         type="button"
-                        onClick={() => setUnipileAccountToDelete(null)}
+                        onClick={() => {
+                          setUnipileAccountToDelete(null);
+                          setDeleteUnipileConfirmText('');
+                        }}
                         disabled={deletingUnipileAccount}
                         className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium cursor-pointer"
                       >
@@ -7937,7 +9236,10 @@ export default function DashboardPage() {
                       </button>
                       <button
                         type="button"
-                        disabled={deletingUnipileAccount}
+                        disabled={
+                          deletingUnipileAccount ||
+                          deleteUnipileConfirmText.trim().toLowerCase() !== 'delete'
+                        }
                         onClick={handleConfirmDeleteUnipileAccount}
                         className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
@@ -7990,6 +9292,18 @@ export default function DashboardPage() {
 
                 {company && (
                   <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setCrmSidebarOpen((prev) => !prev)}
+                      className={`h-8 px-3 rounded-lg border text-xs font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                        crmSidebarOpen
+                          ? 'bg-indigo-950/60 border-indigo-700/70 text-indigo-200'
+                          : 'bg-zinc-900 border-zinc-800 hover:border-zinc-700 text-zinc-300'
+                      }`}
+                      title="Toggle Customer CRM Profile Sidebar"
+                    >
+                      <span>👤 CRM</span>
+                    </button>
                     {canManageCompany && (
                       <button
                         type="button"
@@ -8035,8 +9349,16 @@ export default function DashboardPage() {
                 </div>
               ) : (() => {
                 const teamScopedMails = companyMails.filter(
-                  (m) => selectedInboxTeamId === 'all' || m.team_id === selectedInboxTeamId
+                  (m) =>
+                    selectedInboxTeamId === 'all' ||
+                    m.team_id === selectedInboxTeamId ||
+                    (Array.isArray(m.team_ids) && m.team_ids.includes(selectedInboxTeamId))
                 );
+
+                const channelScopedMails = teamScopedMails.filter((m) => {
+                  const mailChannel = (m.channel || 'email').toLowerCase();
+                  return inboxChannelFilter === 'all' || mailChannel === inboxChannelFilter;
+                });
 
                 const isMailResolved = (m: CompanyMailItem) =>
                   m.inbox_state === 'resolved' || m.reply_status === 'replied';
@@ -8047,12 +9369,12 @@ export default function DashboardPage() {
                 const isMailUnassigned = (m: CompanyMailItem) =>
                   !isMailResolved(m) && !isMailWaiting(m) && !m.assigned_to;
 
-                const unassignedCount = teamScopedMails.filter(isMailUnassigned).length;
-                const assignedCount = teamScopedMails.filter(isMailAssigned).length;
-                const waitingCount = teamScopedMails.filter(isMailWaiting).length;
-                const resolvedCount = teamScopedMails.filter(isMailResolved).length;
+                const unassignedCount = channelScopedMails.filter(isMailUnassigned).length;
+                const assignedCount = channelScopedMails.filter(isMailAssigned).length;
+                const waitingCount = channelScopedMails.filter(isMailWaiting).length;
+                const resolvedCount = channelScopedMails.filter(isMailResolved).length;
 
-                const filteredInboxMails = teamScopedMails.filter((m) => {
+                const filteredInboxMails = channelScopedMails.filter((m) => {
                   if (inboxStatusFilter === 'unread' && m.is_read) return false;
                   if (inboxStatusFilter === 'needs_reply' && m.reply_status === 'replied') return false;
                   if (inboxStatusFilter === 'done' && m.reply_status !== 'replied') return false;
@@ -8146,6 +9468,29 @@ export default function DashboardPage() {
                         onChange={(e) => setMailSearchQuery(e.target.value)}
                         className="w-full px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none"
                       />
+                      <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-mono">
+                        {(
+                          [
+                            { id: 'all', label: 'All Channels' },
+                            { id: 'email', label: '✉️ Email' },
+                            { id: 'whatsapp', label: '💬 WhatsApp' },
+                            { id: 'linkedin', label: 'in LinkedIn' },
+                          ] as const
+                        ).map((ch) => (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            onClick={() => setInboxChannelFilter(ch.id)}
+                            className={`px-2 py-0.5 rounded-md border transition-colors cursor-pointer ${
+                              inboxChannelFilter === ch.id
+                                ? 'bg-indigo-950/70 text-indigo-200 border-indigo-700/70 font-semibold'
+                                : 'bg-zinc-950 text-zinc-400 border-zinc-800/80 hover:text-zinc-200'
+                            }`}
+                          >
+                            {ch.label}
+                          </button>
+                        ))}
+                      </div>
                       <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-mono">
                         {[
                           { id: 'unassigned', label: `Unassigned ${unassignedCount}` },
@@ -9405,6 +10750,147 @@ export default function DashboardPage() {
                       </>
                     )}
                   </div>
+
+                  {/* Collapsible Right-Hand Customer CRM Profile & Timeline Sidebar */}
+                  {crmSidebarOpen && selectedCompanyMail && (
+                    <div className="w-72 xl:w-80 border-l border-zinc-800/80 bg-zinc-950/80 p-4 flex flex-col min-h-0 overflow-y-auto space-y-4 shrink-0">
+                      <div className="flex items-center justify-between pb-2.5 border-b border-zinc-800/80">
+                        <span className="text-[11px] font-mono uppercase tracking-wider text-indigo-300 font-semibold">
+                          Customer CRM
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setCrmSidebarOpen(false)}
+                          className="text-zinc-500 hover:text-zinc-200 text-xs cursor-pointer"
+                          title="Collapse CRM sidebar"
+                        >
+                          ✕
+                        </button>
+                      </div>
+
+                      {loadingCrmProfile ? (
+                        <div className="py-8 text-center text-xs font-mono text-zinc-500 animate-pulse">
+                          Loading customer timeline...
+                        </div>
+                      ) : !crmProfile ? (
+                        <div className="p-4 rounded-xl bg-zinc-900/50 border border-zinc-800 text-xs text-zinc-500">
+                          No historical CRM activity found yet for this contact.
+                        </div>
+                      ) : (
+                        <>
+                          {/* Contact Card */}
+                          <div className="p-3.5 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="w-9 h-9 rounded-full bg-indigo-950/80 border border-indigo-700/70 text-indigo-200 flex items-center justify-center text-sm font-bold shrink-0">
+                                {(crmProfile.name || 'C')[0].toUpperCase()}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-zinc-100 truncate">
+                                  {crmProfile.name}
+                                </div>
+                                <div className="text-[11px] font-mono text-zinc-400 truncate">
+                                  {crmProfile.email}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-zinc-800/70 text-center">
+                              <div className="p-1.5 rounded-lg bg-zinc-950 border border-zinc-800/70">
+                                <div className="text-sm font-bold font-mono text-zinc-100">
+                                  {crmProfile.totalInteractions}
+                                </div>
+                                <div className="text-[9px] font-mono uppercase text-zinc-500">
+                                  Threads
+                                </div>
+                              </div>
+                              <div className="p-1.5 rounded-lg bg-zinc-950 border border-zinc-800/70">
+                                <div className="text-sm font-bold font-mono text-amber-300">
+                                  {crmProfile.totalNotes}
+                                </div>
+                                <div className="text-[9px] font-mono uppercase text-zinc-500">
+                                  Notes
+                                </div>
+                              </div>
+                            </div>
+
+                            {crmProfile.channels.length > 0 && (
+                              <div className="flex items-center gap-1 flex-wrap">
+                                {crmProfile.channels.map((ch) => (
+                                  <span
+                                    key={ch}
+                                    className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300"
+                                  >
+                                    {ch === 'whatsapp'
+                                      ? '💬 WhatsApp'
+                                      : ch === 'linkedin'
+                                      ? 'in LinkedIn'
+                                      : ch === 'chatbot'
+                                      ? '🤖 Chatbot'
+                                      : '✉️ Email'}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            {crmProfile.tags.length > 0 && (
+                              <div className="flex items-center gap-1 flex-wrap pt-1">
+                                {crmProfile.tags.map((tg) => (
+                                  <span
+                                    key={tg}
+                                    className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-violet-950/60 border border-violet-800/60 text-violet-300"
+                                  >
+                                    🏷 {tg}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Chronological Interaction Timeline */}
+                          <div className="space-y-2">
+                            <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                              Interaction Timeline ({crmProfile.timeline.length})
+                            </div>
+                            <div className="space-y-2">
+                              {crmProfile.timeline.map((item) => (
+                                <div
+                                  key={`${item.type}-${item.id}`}
+                                  className={`p-2.5 rounded-lg border text-[11px] space-y-1 ${
+                                    item.type === 'note'
+                                      ? 'bg-amber-950/15 border-amber-800/50'
+                                      : 'bg-zinc-900/50 border-zinc-800/80'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2 text-[9px] font-mono text-zinc-500">
+                                    <span className="uppercase text-zinc-300 font-semibold">
+                                      {item.type === 'note'
+                                        ? '📝 Team Note'
+                                        : item.channel === 'chatbot'
+                                        ? '🤖 Chatbot'
+                                        : item.channel === 'whatsapp'
+                                        ? '💬 WhatsApp'
+                                        : item.channel === 'linkedin'
+                                        ? 'in LinkedIn'
+                                        : '✉️ Email'}
+                                    </span>
+                                    <span>{new Date(item.created_at).toLocaleDateString()}</span>
+                                  </div>
+                                  <div className="font-medium text-zinc-200 truncate">
+                                    {item.title}
+                                  </div>
+                                  {item.preview && (
+                                    <p className="text-[10px] text-zinc-400 line-clamp-2 leading-snug">
+                                      {item.preview}
+                                    </p>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
                 );
               })()}
@@ -10900,9 +12386,600 @@ export default function DashboardPage() {
 
 
           {/* =========================================================================
+              VIEW: VISUAL IF-THEN WORKFLOW AUTOMATION RULES (OWNER-ONLY)
+          ========================================================================= */}
+          {currentSection === 'rules' && currentCompanyRole === 'owner' && (
+            <div className="space-y-6 max-w-6xl">
+              {/* Header */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
+                <div>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+                      Automation Rules
+                    </h1>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-800/70">
+                      {workflowRules.filter((r) => r.is_active).length} Active
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={runningSlaRules || !company}
+                    onClick={handleRunSlaRules}
+                    className="h-9 px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <span>{runningSlaRules ? 'Checking SLA...' : '⏱ Run SLA Check'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenNewRule}
+                    className="h-9 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <IconPlus className="w-3.5 h-3.5" />
+                    <span>New Rule</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* One-Click Starter Templates */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {[
+                  {
+                    id: 'finance' as const,
+                    badge: 'ROUTING',
+                    title: 'Refund / Invoice → Finance',
+                    desc: 'Route matching keywords to Finance.',
+                  },
+                  {
+                    id: 'sla' as const,
+                    badge: 'SLA',
+                    title: 'At-Risk Threads → Admin',
+                    desc: 'Escalate unassigned SLA threads.',
+                  },
+                  {
+                    id: 'vip' as const,
+                    badge: 'TAGGING',
+                    title: 'VIP Domains → VIP Tag',
+                    desc: 'Auto-tag priority sender domains.',
+                  },
+                ].map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => handleApplyStarterRule(tpl.id)}
+                    className="p-4 rounded-xl bg-zinc-900/50 hover:bg-zinc-900 border border-zinc-800/80 hover:border-indigo-700/60 text-left space-y-1.5 transition-all cursor-pointer"
+                  >
+                    <div className="text-[9px] font-mono uppercase tracking-wider text-indigo-400">
+                      + Use Template · {tpl.badge}
+                    </div>
+                    <div className="text-xs font-semibold text-zinc-100">{tpl.title}</div>
+                    <p className="text-[11px] text-zinc-400 leading-relaxed">{tpl.desc}</p>
+                  </button>
+                ))}
+              </div>
+
+              {/* Rules List */}
+              {loadingWorkflowRules ? (
+                <div className="text-xs font-mono text-zinc-500 py-10 text-center">
+                  Loading automation rules...
+                </div>
+              ) : workflowRules.length === 0 ? (
+                <div className="p-10 rounded-2xl bg-zinc-900/30 border border-dashed border-zinc-800 text-center space-y-2">
+                  <h3 className="text-sm font-semibold text-zinc-200">No Automation Rules Yet</h3>
+                  <p className="text-xs text-zinc-400">
+                    Pick one of the starter templates above or click &ldquo;New Rule&rdquo; to create your first If-Then workflow.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {workflowRules.map((rule) => (
+                    <div
+                      key={rule.id}
+                      className={`p-4 rounded-xl border transition-all space-y-3 ${
+                        rule.is_active
+                          ? 'bg-zinc-900/60 border-zinc-800/90'
+                          : 'bg-zinc-950/50 border-zinc-800/50 opacity-70'
+                      }`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-semibold text-zinc-100">{rule.name}</span>
+                            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-indigo-300">
+                              {rule.trigger_type === 'email_received'
+                                ? 'On Email Received'
+                                : rule.trigger_type === 'sla_at_risk'
+                                ? 'On SLA At-Risk'
+                                : 'On SLA Breached'}
+                            </span>
+                            <span className="text-[10px] font-mono text-zinc-500">
+                              {rule.executions_count || 0} run{rule.executions_count === 1 ? '' : 's'}
+                            </span>
+                          </div>
+                          {rule.description && (
+                            <p className="text-xs text-zinc-400">{rule.description}</p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleRuleActive(rule)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-mono border cursor-pointer ${
+                              rule.is_active
+                                ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/70'
+                                : 'bg-zinc-900 text-zinc-400 border-zinc-700'
+                            }`}
+                          >
+                            {rule.is_active ? '● Active' : '○ Paused'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEditRule(rule)}
+                            className="px-2.5 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteRule(rule)}
+                            className="px-2.5 py-1 rounded-md bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 text-[11px] cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Visual IF → THEN flow strip */}
+                      <div className="flex items-center gap-2 flex-wrap text-[11px] font-mono pt-1">
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-950/70 text-indigo-300 border border-indigo-800/60 font-semibold">
+                          IF ({rule.match_mode.toUpperCase()})
+                        </span>
+                        {(rule.conditions || []).map((c, idx) => (
+                          <span
+                            key={idx}
+                            className="px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300"
+                          >
+                            {c.field} <span className="text-zinc-500">{c.operator}</span>{' '}
+                            {c.operator === 'is_unassigned' ? '' : `"${c.value}"`}
+                          </span>
+                        ))}
+                        <span className="text-zinc-500 font-bold">→</span>
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-950/70 text-emerald-300 border border-emerald-800/60 font-semibold">
+                          THEN
+                        </span>
+                        {(rule.actions || []).map((a, idx) => {
+                          let label = a.value;
+                          if (a.type === 'route_team') {
+                            label = `Route → ${companyTeams.find((t) => t.id === a.value)?.name || 'Team'}`;
+                          } else if (a.type === 'assign_member') {
+                            const mem = companyMembers.find((m) => m.id === a.value);
+                            label = `Assign → ${mem ? (mem.name || mem.email.split('@')[0]) : 'Member'}`;
+                          } else if (a.type === 'apply_tag') {
+                            label = `Tag: ${a.value}`;
+                          } else if (a.type === 'set_state') {
+                            label = `Status: ${a.value}`;
+                          }
+                          return (
+                            <span
+                              key={idx}
+                              className="px-2 py-0.5 rounded bg-zinc-950 border border-emerald-900/60 text-emerald-200"
+                            >
+                              {label}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Dry-Run Rule Simulator */}
+              <div className="p-5 rounded-xl bg-zinc-900/50 border border-zinc-800/80 space-y-4">
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-200">
+                    Dry-Run Rule Simulator
+                  </h3>
+                  <p className="text-[11px] text-zinc-500 mt-0.5">
+                    Test a sample email against your active rules without modifying your inbox.
+                  </p>
+                </div>
+                <form onSubmit={handleTestRules} className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                  <input
+                    type="text"
+                    placeholder="From email (e.g. ceo@vipclient.com)"
+                    value={ruleSimForm.from_email}
+                    onChange={(e) => setRuleSimForm((f) => ({ ...f, from_email: e.target.value }))}
+                    className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Email subject"
+                    value={ruleSimForm.subject}
+                    onChange={(e) => setRuleSimForm((f) => ({ ...f, subject: e.target.value }))}
+                    className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                  />
+                  <div className="flex gap-2">
+                    <select
+                      value={ruleSimForm.trigger_type}
+                      onChange={(e) => setRuleSimForm((f) => ({ ...f, trigger_type: e.target.value as WorkflowTriggerType }))}
+                      className="flex-1 px-2.5 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-200 focus:border-indigo-500 focus:outline-none cursor-pointer"
+                    >
+                      <option value="email_received">On Email Received</option>
+                      <option value="sla_at_risk">On SLA At-Risk</option>
+                      <option value="sla_breached">On SLA Breached</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={testingRules}
+                      className="px-4 py-2 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      {testingRules ? 'Testing...' : 'Test'}
+                    </button>
+                  </div>
+                  <textarea
+                    rows={2}
+                    placeholder="Sample email body text..."
+                    value={ruleSimForm.body}
+                    onChange={(e) => setRuleSimForm((f) => ({ ...f, body: e.target.value }))}
+                    className="md:col-span-3 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                  />
+                </form>
+                {ruleSimResult && (
+                  <div className="p-3 rounded-lg bg-zinc-950 border border-zinc-800 text-xs space-y-1.5">
+                    <div className="font-mono text-[11px] text-zinc-300">
+                      Matched <strong className="text-indigo-300">{ruleSimResult.matchedCount}</strong> active rule(s):
+                    </div>
+                    {ruleSimResult.matchedRules.length === 0 ? (
+                      <div className="text-zinc-500">No active rules matched this sample email.</div>
+                    ) : (
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {ruleSimResult.matchedRules.map((mr) => (
+                          <span
+                            key={mr.id}
+                            className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-800/70 text-emerald-300 font-mono text-[11px]"
+                          >
+                            ✓ {mr.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* MODAL: Visual If-Then Rule Builder */}
+              {showRuleModal && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+                  <div className="w-full max-w-2xl bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4 my-8">
+                    <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+                      <div>
+                        <h2 className="text-base font-semibold text-zinc-100">
+                          {editingRule ? `Edit Rule: ${editingRule.name}` : 'Create Visual If-Then Rule'}
+                        </h2>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          Define trigger, conditions (IF), and automated actions (THEN).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowRuleModal(false)}
+                        className="text-zinc-400 hover:text-white text-sm cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleSaveRule} className="space-y-4 text-xs">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[10px] font-mono text-zinc-400 mb-1">Rule Name *</label>
+                          <input
+                            type="text"
+                            required
+                            placeholder="e.g. Route Refunds to Finance"
+                            value={ruleForm.name}
+                            onChange={(e) => setRuleForm((f) => ({ ...f, name: e.target.value }))}
+                            className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-mono text-zinc-400 mb-1">Trigger Event</label>
+                          <select
+                            value={ruleForm.trigger_type}
+                            onChange={(e) => setRuleForm((f) => ({ ...f, trigger_type: e.target.value as WorkflowTriggerType }))}
+                            className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none cursor-pointer"
+                          >
+                            <option value="email_received">When an email arrives</option>
+                            <option value="sla_at_risk">When thread approaches SLA breach</option>
+                            <option value="sla_breached">When thread breaches SLA</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-mono text-zinc-400 mb-1">Description (optional)</label>
+                        <input
+                          type="text"
+                          placeholder="Short summary of what this rule does"
+                          value={ruleForm.description}
+                          onChange={(e) => setRuleForm((f) => ({ ...f, description: e.target.value }))}
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                        />
+                      </div>
+
+                      {/* IF Block */}
+                      <div className="p-4 rounded-xl bg-indigo-950/15 border border-indigo-800/50 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-mono font-semibold text-indigo-300 uppercase">
+                            IF Conditions Match
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {(['all', 'any'] as const).map((m) => (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => setRuleForm((f) => ({ ...f, match_mode: m }))}
+                                className={`px-2 py-0.5 rounded text-[10px] font-mono uppercase border cursor-pointer ${
+                                  ruleForm.match_mode === m
+                                    ? 'bg-indigo-600 text-white border-indigo-500'
+                                    : 'bg-zinc-950 text-zinc-400 border-zinc-800'
+                                }`}
+                              >
+                                {m === 'all' ? 'ALL (AND)' : 'ANY (OR)'}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {ruleForm.conditions.map((cond, idx) => (
+                          <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                            <select
+                              value={cond.field}
+                              onChange={(e) =>
+                                setRuleForm((f) => ({
+                                  ...f,
+                                  conditions: f.conditions.map((c, i) =>
+                                    i === idx ? { ...c, field: e.target.value as WorkflowCondition['field'] } : c
+                                  ),
+                                }))
+                              }
+                              className="col-span-4 px-2 py-1.5 rounded-md bg-zinc-950 border border-zinc-800 text-zinc-200 cursor-pointer"
+                            >
+                              <option value="subject_or_body">Subject or Body</option>
+                              <option value="subject">Subject</option>
+                              <option value="body">Body</option>
+                              <option value="from_email">Sender Email</option>
+                              <option value="sender_domain">Sender Domain</option>
+                              <option value="to_email">Recipient Email</option>
+                              <option value="tag">Tag</option>
+                              <option value="assigned_status">Assigned Status</option>
+                            </select>
+                            <select
+                              value={cond.operator}
+                              onChange={(e) =>
+                                setRuleForm((f) => ({
+                                  ...f,
+                                  conditions: f.conditions.map((c, i) =>
+                                    i === idx ? { ...c, operator: e.target.value as WorkflowCondition['operator'] } : c
+                                  ),
+                                }))
+                              }
+                              className="col-span-3 px-2 py-1.5 rounded-md bg-zinc-950 border border-zinc-800 text-zinc-200 cursor-pointer"
+                            >
+                              <option value="contains">contains</option>
+                              <option value="not_contains">does not contain</option>
+                              <option value="equals">equals</option>
+                              <option value="ends_with">ends with</option>
+                              <option value="starts_with">starts with</option>
+                              <option value="is_unassigned">is unassigned</option>
+                            </select>
+                            <input
+                              type="text"
+                              disabled={cond.operator === 'is_unassigned'}
+                              placeholder={cond.operator === 'is_unassigned' ? 'No value needed' : 'e.g. refund, invoice'}
+                              value={cond.value}
+                              onChange={(e) =>
+                                setRuleForm((f) => ({
+                                  ...f,
+                                  conditions: f.conditions.map((c, i) =>
+                                    i === idx ? { ...c, value: e.target.value } : c
+                                  ),
+                                }))
+                              }
+                              className="col-span-4 px-2.5 py-1.5 rounded-md bg-zinc-950 border border-zinc-800 text-zinc-100 disabled:opacity-40"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRuleForm((f) => ({
+                                  ...f,
+                                  conditions: f.conditions.filter((_, i) => i !== idx),
+                                }))
+                              }
+                              className="col-span-1 text-zinc-500 hover:text-rose-400 cursor-pointer text-center"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ))}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRuleForm((f) => ({
+                              ...f,
+                              conditions: [...f.conditions, { field: 'subject_or_body', operator: 'contains', value: '' }],
+                            }))
+                          }
+                          className="text-[11px] font-mono text-indigo-400 hover:text-indigo-300 cursor-pointer"
+                        >
+                          + Add Condition
+                        </button>
+                      </div>
+
+                      {/* THEN Block */}
+                      <div className="p-4 rounded-xl bg-emerald-950/15 border border-emerald-800/50 space-y-2.5">
+                        <span className="text-[11px] font-mono font-semibold text-emerald-300 uppercase">
+                          THEN Execute Actions
+                        </span>
+
+                        {ruleForm.actions.map((act, idx) => (
+                          <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                            <select
+                              value={act.type}
+                              onChange={(e) =>
+                                setRuleForm((f) => ({
+                                  ...f,
+                                  actions: f.actions.map((a, i) =>
+                                    i === idx ? { type: e.target.value as WorkflowAction['type'], value: '' } : a
+                                  ),
+                                }))
+                              }
+                              className="col-span-4 px-2 py-1.5 rounded-md bg-zinc-950 border border-zinc-800 text-zinc-200 cursor-pointer"
+                            >
+                              <option value="route_team">Route to Team</option>
+                              <option value="assign_member">Assign to Member</option>
+                              <option value="apply_tag">Apply Tag</option>
+                              <option value="set_state">Set Status</option>
+                            </select>
+
+                            {act.type === 'route_team' ? (
+                              <select
+                                value={act.value}
+                                onChange={(e) =>
+                                  setRuleForm((f) => ({
+                                    ...f,
+                                    actions: f.actions.map((a, i) => (i === idx ? { ...a, value: e.target.value } : a)),
+                                  }))
+                                }
+                                className="col-span-7 px-2.5 py-1.5 rounded-md bg-zinc-950 border border-zinc-800 text-zinc-100 cursor-pointer"
+                              >
+                                <option value="">Select team...</option>
+                                {companyTeams.map((t) => (
+                                  <option key={t.id} value={t.id}>
+                                    {t.name}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : act.type === 'assign_member' ? (
+                              <select
+                                value={act.value}
+                                onChange={(e) =>
+                                  setRuleForm((f) => ({
+                                    ...f,
+                                    actions: f.actions.map((a, i) => (i === idx ? { ...a, value: e.target.value } : a)),
+                                  }))
+                                }
+                                className="col-span-7 px-2.5 py-1.5 rounded-md bg-zinc-950 border border-zinc-800 text-zinc-100 cursor-pointer"
+                              >
+                                <option value="">Select team member...</option>
+                                {companyMembers.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.name || m.email.split('@')[0]} ({m.role})
+                                  </option>
+                                ))}
+                              </select>
+                            ) : act.type === 'set_state' ? (
+                              <select
+                                value={act.value}
+                                onChange={(e) =>
+                                  setRuleForm((f) => ({
+                                    ...f,
+                                    actions: f.actions.map((a, i) => (i === idx ? { ...a, value: e.target.value } : a)),
+                                  }))
+                                }
+                                className="col-span-7 px-2.5 py-1.5 rounded-md bg-zinc-950 border border-zinc-800 text-zinc-100 cursor-pointer"
+                              >
+                                <option value="">Select status...</option>
+                                <option value="open">Open</option>
+                                <option value="waiting">Waiting</option>
+                                <option value="resolved">Resolved</option>
+                              </select>
+                            ) : (
+                              <input
+                                type="text"
+                                placeholder="Tag name (e.g. Finance, VIP)"
+                                value={act.value}
+                                onChange={(e) =>
+                                  setRuleForm((f) => ({
+                                    ...f,
+                                    actions: f.actions.map((a, i) => (i === idx ? { ...a, value: e.target.value } : a)),
+                                  }))
+                                }
+                                className="col-span-7 px-2.5 py-1.5 rounded-md bg-zinc-950 border border-zinc-800 text-zinc-100"
+                              />
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRuleForm((f) => ({
+                                  ...f,
+                                  actions: f.actions.filter((_, i) => i !== idx),
+                                }))
+                              }
+                              className="col-span-1 text-zinc-500 hover:text-rose-400 cursor-pointer text-center"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ))}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRuleForm((f) => ({
+                              ...f,
+                              actions: [...f.actions, { type: 'apply_tag', value: '' }],
+                            }))
+                          }
+                          className="text-[11px] font-mono text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                        >
+                          + Add Action
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-3 border-t border-zinc-800">
+                        <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={ruleForm.is_active}
+                            onChange={(e) => setRuleForm((f) => ({ ...f, is_active: e.target.checked }))}
+                            className="accent-indigo-500"
+                          />
+                          <span>Active immediately</span>
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowRuleModal(false)}
+                            className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={savingRule}
+                            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                          >
+                            {savingRule ? 'Saving...' : editingRule ? 'Update Rule' : 'Save Rule'}
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* =========================================================================
               VIEW 3: EMAIL CAMPAIGNS (UNIPILE WEBHOOK & AI AUTOMATION)
           ========================================================================= */}
-          {currentSection === 'email' && (
+          {(currentSection === 'email' || (currentSection === 'connected-emails' && connectedEmailsSubTab === 'campaigns')) && (
             <div className="space-y-6 max-w-6xl">
               {/* Header Title Section */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
@@ -11203,14 +13280,9 @@ export default function DashboardPage() {
                 <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
                   <div className="w-full max-w-2xl bg-zinc-950 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-5 my-8">
                     <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
-                      <div>
-                        <h2 className="text-base font-semibold text-zinc-100">
-                          {editingCampaign ? 'Edit Email Campaign' : 'Create New Email Campaign'}
-                        </h2>
-                        <p className="text-xs text-zinc-400 mt-0.5">
-                          Set up campaign webhook routing, Unipile credentials, and AI auto-response prompts.
-                        </p>
-                      </div>
+                      <h2 className="text-base font-semibold text-zinc-100">
+                        {editingCampaign ? 'Edit Campaign' : 'Create Campaign'}
+                      </h2>
                       <button
                         type="button"
                         onClick={() => setShowCampaignModal(false)}
@@ -11252,7 +13324,7 @@ export default function DashboardPage() {
                       <div className="p-3.5 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-2">
                         <div className="flex items-center justify-between">
                           <label className="font-mono uppercase text-[10px] text-zinc-400">
-                            Select AI Model for this Campaign *
+                            AI Model *
                           </label>
                           <button
                             type="button"
@@ -11262,7 +13334,7 @@ export default function DashboardPage() {
                             }}
                             className="text-[10px] font-semibold text-indigo-400 hover:underline cursor-pointer"
                           >
-                            + Manage AI Models →
+                            + Manage Models
                           </button>
                         </div>
                         {aiModels.length === 0 ? (
@@ -11292,16 +13364,13 @@ export default function DashboardPage() {
                             ))}
                           </select>
                         )}
-                        <p className="text-[11px] text-zinc-500 font-mono">
-                          This AI model will parse incoming emails and generate personalized contextual replies.
-                        </p>
                       </div>
 
                       {/* Connected Email Selection */}
                       <div className="p-3.5 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-2">
                         <div className="flex items-center justify-between">
                           <label className="font-mono uppercase text-[10px] text-zinc-400">
-                            Select Connected Email {company ? `(${company.name})` : ''} *
+                            Mailbox *
                           </label>
                           <button
                             type="button"
@@ -11311,7 +13380,7 @@ export default function DashboardPage() {
                             }}
                             className="text-[10px] font-semibold text-indigo-400 hover:underline cursor-pointer"
                           >
-                            + Manage Connected Emails →
+                            + Manage Mailboxes
                           </button>
                         </div>
 
@@ -11352,13 +13421,12 @@ export default function DashboardPage() {
                             >
                               {connectedEmails.map((ce) => (
                                 <option key={ce.id} value={ce.id}>
-                                  {ce.label ? `${ce.label} (${ce.email_address})` : ce.email_address}
+                                  {ce.label && ce.label.toLowerCase() !== ce.email_address.toLowerCase()
+                                    ? `${ce.label} (${ce.email_address})`
+                                    : ce.email_address}
                                 </option>
                               ))}
                             </select>
-                            <p className="text-[11px] text-zinc-500 font-mono">
-                              Emails and replies for this campaign will be routed through this connected email account.
-                            </p>
                           </>
                         )}
                       </div>
@@ -11367,7 +13435,7 @@ export default function DashboardPage() {
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <label className="font-mono uppercase text-[10px] text-zinc-400">
-                            Campaign AI Prompt Rules & Instructions *
+                            AI Prompt *
                           </label>
                           <span className="text-[10px] font-mono text-zinc-500">
                             {campaignForm.ai_prompt.length} chars
@@ -11427,33 +13495,15 @@ export default function DashboardPage() {
 
                       <div>
                         <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
-                          Route to Team Inbox (Optional)
-                        </label>
-                        <select
-                          value={campaignForm.team_id}
-                          onChange={(e) => setCampaignForm({ ...campaignForm, team_id: e.target.value })}
-                          className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
-                        >
-                          <option value="">All Company Members (Unassigned)</option>
-                          {companyTeams.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block font-mono uppercase text-[10px] text-zinc-400 mb-1">
-                          Campaign Status
+                          Status
                         </label>
                         <select
                           value={campaignForm.status}
                           onChange={(e) => setCampaignForm({ ...campaignForm, status: e.target.value })}
                           className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
                         >
-                          <option value="active">Active (Processing Webhook Events)</option>
-                          <option value="paused">Paused (Ignore Webhooks)</option>
+                          <option value="active">Active</option>
+                          <option value="paused">Paused</option>
                         </select>
                       </div>
 
@@ -11781,24 +13831,21 @@ export default function DashboardPage() {
               {/* Status / Security Banner */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800/80 space-y-1">
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">Total AI Models</span>
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">Models</span>
                   <div className="text-xl font-bold text-zinc-100 font-mono">{aiModels.length}</div>
-                  <div className="text-[11px] font-mono text-zinc-500">Configured in your account</div>
                 </div>
 
                 <div className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800/80 space-y-1">
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">Supported Providers</span>
-                  <div className="text-sm font-bold text-indigo-300 mt-1">Any AI Model • Gemini • OpenAI • Claude • Groq • DeepSeek</div>
-                  <div className="text-[11px] font-mono text-zinc-500">Universal support for any AI model & custom APIs</div>
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">Providers</span>
+                  <div className="text-xs font-semibold text-indigo-300 mt-1">Gemini · OpenAI · Claude · Groq · DeepSeek</div>
                 </div>
 
                 <div className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800/80 space-y-1">
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">Key Storage Security</span>
-                  <div className="text-sm font-bold text-emerald-400 flex items-center gap-1.5 mt-1">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">Security</span>
+                  <div className="text-xs font-semibold text-emerald-400 flex items-center gap-1.5 mt-1">
                     <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                    <span>AES-256-GCM Encrypted</span>
+                    <span>Encrypted</span>
                   </div>
-                  <div className="text-[11px] font-mono text-zinc-500">Keyed with backend KEYS_HASH</div>
                 </div>
               </div>
 
@@ -11839,130 +13886,116 @@ export default function DashboardPage() {
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {aiModels.map((model) => (
-                    <div
-                      key={model.id}
-                      className="p-5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 hover:border-zinc-700/80 transition-all space-y-4 flex flex-col justify-between"
-                    >
-                      <div className="space-y-3">
-                        {/* Header: Provider Pill & Status */}
-                        <div className="flex items-center justify-between">
-                          <span
-                            className={`text-[10px] font-mono px-2 py-0.5 rounded-full border uppercase font-medium ${
-                              model.provider === 'gemini'
-                                ? 'bg-blue-950/60 text-blue-300 border-blue-800/60'
-                                : model.provider === 'openai'
-                                ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/60'
-                                : model.provider === 'anthropic'
-                                ? 'bg-amber-950/60 text-amber-300 border-amber-800/60'
-                                : 'bg-purple-950/60 text-purple-300 border-purple-800/60'
-                            }`}
-                          >
-                            {model.provider}
-                          </span>
-                          <span className="text-[10px] font-mono text-zinc-500">
-                            {new Date(model.created_at).toLocaleDateString()}
-                          </span>
-                        </div>
-
-                        <div>
-                          <div className="text-sm font-semibold text-zinc-100 truncate">{model.name}</div>
-                          <div className="text-xs font-mono text-zinc-400 mt-0.5 truncate">
-                            Provider: <span className="text-indigo-400 uppercase font-semibold">{model.provider}</span>
-                          </div>
-                        </div>
-
-                        {/* Specs Box */}
-                        <div className="p-3 rounded-lg bg-zinc-950/80 border border-zinc-800/80 space-y-1.5 font-mono text-[11px]">
-                          <div className="flex items-center justify-between">
-                            <span className="text-zinc-500">API Key:</span>
-                            <span className="text-zinc-300 select-all">{model.key_hint}</span>
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-zinc-500">Temperature:</span>
-                            <span className="text-zinc-300">{model.temperature ?? 0.7}</span>
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-zinc-500">Status:</span>
-                            <span className="text-emerald-400 flex items-center gap-1">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                              <span>Active</span>
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Live Ping Test Feedback */}
-                        {modelTestResult?.id === model.id && (
-                          <div
-                            className={`p-2.5 rounded-lg border text-[11px] font-mono ${
-                              modelTestResult.error
-                                ? 'bg-rose-950/40 border-rose-900/80 text-rose-300'
-                                : 'bg-emerald-950/40 border-emerald-900/80 text-emerald-300'
-                            }`}
-                          >
-                            {modelTestResult.error ? (
-                              <span>Error: {modelTestResult.error}</span>
-                            ) : (
-                              <span>
-                                Latency: {modelTestResult.durationMs}ms • Reply: "{modelTestResult.reply?.slice(0, 45)}..."
+                <div className="rounded-xl bg-zinc-900/60 border border-zinc-800/80 overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-zinc-800/80 bg-zinc-950/60 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                          <th className="py-3 px-4">Model</th>
+                          <th className="py-3 px-4">Provider</th>
+                          <th className="py-3 px-4">API Key</th>
+                          <th className="py-3 px-4">Temp</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4">Added</th>
+                          <th className="py-3 px-4 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-800/60 text-xs">
+                        {aiModels.map((model) => (
+                          <tr key={model.id} className="hover:bg-zinc-900/80 transition-colors">
+                            <td className="py-3.5 px-4">
+                              <div className="font-semibold text-zinc-100">{model.name}</div>
+                              {modelTestResult?.id === model.id && (
+                                <div
+                                  className={`text-[10px] font-mono mt-1 ${
+                                    modelTestResult.error ? 'text-rose-400' : 'text-emerald-400'
+                                  }`}
+                                >
+                                  {modelTestResult.error
+                                    ? `Error: ${modelTestResult.error}`
+                                    : `Ping: ${modelTestResult.durationMs}ms`}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4 whitespace-nowrap">
+                              <span
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded-full border uppercase font-medium ${
+                                  model.provider === 'gemini'
+                                    ? 'bg-blue-950/60 text-blue-300 border-blue-800/60'
+                                    : model.provider === 'openai'
+                                    ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/60'
+                                    : model.provider === 'anthropic'
+                                    ? 'bg-amber-950/60 text-amber-300 border-amber-800/60'
+                                    : 'bg-purple-950/60 text-purple-300 border-purple-800/60'
+                                }`}
+                              >
+                                {model.provider}
                               </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Card Actions */}
-                      <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          disabled={testingModelId === model.id}
-                          onClick={() => handleTestAiModel(model)}
-                          className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                        >
-                          {testingModelId === model.id ? (
-                            <>
-                              <div className="w-3 h-3 border-2 border-zinc-200 border-t-transparent rounded-full animate-spin" />
-                              <span>Testing...</span>
-                            </>
-                          ) : (
-                            <>
-                              <IconSparkles className="w-3.5 h-3.5 text-indigo-400" />
-                              <span>Test Ping</span>
-                            </>
-                          )}
-                        </button>
-
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingAiModel(model);
-                              setAiModelForm({
-                                name: model.name,
-                                provider: model.provider,
-                                api_key: '',
-                                base_url: model.base_url || '',
-                                temperature: Number(model.temperature) || 0.7,
-                              });
-                              setShowAiModelModal(true);
-                            }}
-                            className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium transition-colors cursor-pointer"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setModelToDelete({ id: model.id, name: model.name })}
-                            className="p-1.5 rounded-lg hover:bg-rose-950/40 text-zinc-500 hover:text-rose-400 transition-colors cursor-pointer"
-                            title="Delete AI model"
-                          >
-                            <IconTrash className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
+                            </td>
+                            <td className="py-3.5 px-4 font-mono text-[11px] text-zinc-300 select-all whitespace-nowrap">
+                              {model.key_hint}
+                            </td>
+                            <td className="py-3.5 px-4 font-mono text-[11px] text-zinc-300 whitespace-nowrap">
+                              {model.temperature ?? 0.7}
+                            </td>
+                            <td className="py-3.5 px-4 whitespace-nowrap">
+                              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-400 border border-emerald-800/70 inline-flex items-center gap-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                <span>Active</span>
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4 font-mono text-[11px] text-zinc-500 whitespace-nowrap">
+                              {new Date(model.created_at).toLocaleDateString()}
+                            </td>
+                            <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={testingModelId === model.id}
+                                  onClick={() => handleTestAiModel(model)}
+                                  className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium transition-colors inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  {testingModelId === model.id ? (
+                                    <span>Testing...</span>
+                                  ) : (
+                                    <>
+                                      <IconSparkles className="w-3 h-3 text-indigo-400" />
+                                      <span>Test Ping</span>
+                                    </>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingAiModel(model);
+                                    setAiModelForm({
+                                      name: model.name,
+                                      provider: model.provider,
+                                      api_key: '',
+                                      base_url: model.base_url || '',
+                                      temperature: Number(model.temperature) || 0.7,
+                                    });
+                                    setShowAiModelModal(true);
+                                  }}
+                                  className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[11px] font-mono transition-colors cursor-pointer"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setModelToDelete({ id: model.id, name: model.name })}
+                                  className="p-1.5 rounded hover:bg-rose-950/40 text-zinc-500 hover:text-rose-400 transition-colors cursor-pointer"
+                                  title="Delete AI model"
+                                >
+                                  <IconTrash className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
 
@@ -12182,9 +14215,6 @@ export default function DashboardPage() {
                       </span>
                     </span>
                   </div>
-                  <p className="text-xs text-zinc-400 mt-1 max-w-2xl leading-relaxed">
-                    Automated 1-hour health monitor tests all configured AI models for inference latency and API key validity. Real-time browser push notifications alert you immediately on errors.
-                  </p>
                 </div>
 
                 <div className="flex items-center gap-2.5 shrink-0">
@@ -12228,12 +14258,11 @@ export default function DashboardPage() {
                       <IconBell className="w-4 h-4" />
                     </div>
                     <div>
-                      <h3 className="text-xs font-semibold text-zinc-100 flex items-center gap-2">
-                        <span>Enable Real-Time Push Notifications</span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300">Action Required</span>
+                      <h3 className="text-xs font-semibold text-zinc-100">
+                        Enable Push Alerts
                       </h3>
-                      <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
-                        Allow browser notifications to receive immediate desktop alerts if any of your AI models fail their hourly health check or encounter quota errors.
+                      <p className="text-xs text-zinc-400 mt-0.5">
+                        Get notified if any AI model health check fails.
                       </p>
                     </div>
                   </div>
@@ -13830,87 +15859,102 @@ export default function DashboardPage() {
                   </p>
                 </div>
               ) : (
-                <div className="space-y-2.5">
-                  {auditLogs.map((log) => (
-                    <div
-                      key={log.id}
-                      className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800/80 hover:border-zinc-700/80 transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-3"
-                    >
-                      <div className="space-y-1 min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span
-                            className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                              log.status === 'success'
-                                ? 'bg-emerald-950/60 text-emerald-400 border-emerald-800/70'
-                                : log.status === 'failed'
-                                ? 'bg-rose-950/60 text-rose-400 border-rose-800/70'
-                                : 'bg-zinc-800 text-zinc-400 border-zinc-700'
-                            }`}
-                          >
-                            {log.status.toUpperCase()}
-                          </span>
-                          <span
-                            className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
-                              log.category === 'webhook'
-                                ? 'bg-sky-950/60 text-sky-300 border-sky-800/70'
-                                : log.category === 'ai_execution'
-                                ? 'bg-indigo-950/60 text-indigo-300 border-indigo-800/70'
-                                : 'bg-amber-950/60 text-amber-300 border-amber-800/70'
-                            }`}
-                          >
-                            {log.category === 'webhook'
-                              ? 'WEBHOOK'
-                              : log.category === 'ai_execution'
-                              ? 'AI EXECUTION'
-                              : 'TEAM ACTION'}
-                          </span>
-                          <span className="text-[11px] font-mono text-zinc-300">{log.action}</span>
-                          {log.retry_count > 0 && (
-                            <span className="text-[10px] font-mono text-zinc-500">
-                              (retried {log.retry_count}x)
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-zinc-100">{log.summary}</p>
-                        <div className="text-[11px] font-mono text-zinc-500 flex items-center gap-3 flex-wrap">
-                          <span>{new Date(log.created_at).toLocaleString()}</span>
-                          {(log.actor_name || log.actor_email) && (
-                            <span>
-                              Actor: {log.actor_name || log.actor_email}
+                <div className="rounded-xl bg-zinc-900/60 border border-zinc-800/80 overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-zinc-800/80 bg-zinc-950/60 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4">Category</th>
+                          <th className="py-3 px-4">Action</th>
+                          <th className="py-3 px-4">Summary</th>
+                          <th className="py-3 px-4">Actor</th>
+                          <th className="py-3 px-4">Timestamp</th>
+                          <th className="py-3 px-4 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-800/60 text-xs">
+                        {auditLogs.map((log) => (
+                          <tr key={log.id} className="hover:bg-zinc-900/80 transition-colors">
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <span
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                                  log.status === 'success'
+                                    ? 'bg-emerald-950/60 text-emerald-400 border-emerald-800/70'
+                                    : log.status === 'failed'
+                                    ? 'bg-rose-950/60 text-rose-400 border-rose-800/70'
+                                    : 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                                }`}
+                              >
+                                {log.status.toUpperCase()}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <span
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                                  log.category === 'webhook'
+                                    ? 'bg-sky-950/60 text-sky-300 border-sky-800/70'
+                                    : log.category === 'ai_execution'
+                                    ? 'bg-indigo-950/60 text-indigo-300 border-indigo-800/70'
+                                    : 'bg-amber-950/60 text-amber-300 border-amber-800/70'
+                                }`}
+                              >
+                                {log.category === 'webhook'
+                                  ? 'WEBHOOK'
+                                  : log.category === 'ai_execution'
+                                  ? 'AI'
+                                  : 'TEAM'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 font-mono text-[11px] text-zinc-300 whitespace-nowrap">
+                              {log.action}
+                              {log.retry_count > 0 && (
+                                <span className="text-[10px] text-zinc-500 ml-1">({log.retry_count}x)</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-zinc-100 max-w-md">
+                              <div>{log.summary}</div>
+                              {log.error_message && (
+                                <div className="text-[10px] font-mono text-rose-400 mt-1 truncate max-w-md">
+                                  {log.error_message}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-[11px] text-zinc-400 whitespace-nowrap">
+                              {log.actor_name || log.actor_email || '—'}
                               {log.actor_role ? ` (${log.actor_role})` : ''}
-                            </span>
-                          )}
-                        </div>
-                        {log.error_message && (
-                          <div className="p-2 rounded-lg bg-rose-950/40 border border-rose-900/70 text-[11px] font-mono text-rose-300 mt-1">
-                            {log.error_message}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        {log.payload && (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedAuditLogPayload(log)}
-                            className="px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-950 hover:bg-zinc-800 text-zinc-200 text-xs font-mono cursor-pointer"
-                          >
-                            Inspect Payload
-                          </button>
-                        )}
-                        {(log.status === 'failed' || log.retryable) && log.payload && (
-                          <button
-                            type="button"
-                            disabled={retryingAuditLogId === log.id}
-                            onClick={() => handleRetryAuditLog(log)}
-                            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
-                          >
-                            {retryingAuditLogId === log.id ? 'Retrying...' : '↻ Retry'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-[11px] text-zinc-500 whitespace-nowrap">
+                              {new Date(log.created_at).toLocaleString()}
+                            </td>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                {log.payload && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedAuditLogPayload(log)}
+                                    className="px-2.5 py-1 rounded border border-zinc-700 bg-zinc-950 hover:bg-zinc-800 text-zinc-200 text-[11px] font-mono cursor-pointer"
+                                  >
+                                    Payload
+                                  </button>
+                                )}
+                                {(log.status === 'failed' || log.retryable) && log.payload && (
+                                  <button
+                                    type="button"
+                                    disabled={retryingAuditLogId === log.id}
+                                    onClick={() => handleRetryAuditLog(log)}
+                                    className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-medium cursor-pointer"
+                                  >
+                                    {retryingAuditLogId === log.id ? '...' : '↻ Retry'}
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
 
