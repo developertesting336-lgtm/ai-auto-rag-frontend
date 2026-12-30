@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "autoflow-frontend",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-08-04",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "vars": {
+    "BACKEND_URL": "https://autoflow-backend.<your-subdomain>.workers.dev",
+    "NEXT_PUBLIC_BACKEND_URL": "https://autoflow-backend.<your-subdomain>.workers.dev",
+    "NEXT_PUBLIC_API_URL": "https://autoflow-backend.<your-subdomain>.workers.dev"
+  }
+}

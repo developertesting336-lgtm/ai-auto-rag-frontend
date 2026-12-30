@@ -3159,3 +3159,152 @@ export async function fetchCustomerCrmProfile(
     return { success: false, error: err.message || 'Failed to load customer CRM profile' };
   }
 }
+
+export interface TeamChatMember {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  online: boolean;
+}
+
+export interface TeamChatMessage {
+  id: string;
+  company_id: string;
+  channel_id: string;
+  sender_id: string;
+  sender_name?: string | null;
+  sender_email?: string | null;
+  sender_role: string;
+  content: string;
+  created_at: string;
+}
+
+export interface TeamChatChannel {
+  id: string;
+  company_id: string;
+  name: string;
+  display_name?: string;
+  slug: string;
+  type: 'general' | 'team' | 'custom' | 'dm';
+  team_id?: string | null;
+  dm_user_a?: string | null;
+  dm_user_b?: string | null;
+  peer?: { id: string; name: string; email?: string; online?: boolean } | null;
+  last_message?: { content: string; sender_name?: string | null; created_at: string } | null;
+  created_at: string;
+}
+
+export async function fetchTeamChatChannels(
+  companyId: string,
+  token: string
+): Promise<{
+  success: boolean;
+  channels?: TeamChatChannel[];
+  members?: TeamChatMember[];
+  onlineUserIds?: string[];
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/chat/channels`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to load team chat channels' };
+  }
+}
+
+export async function createTeamChatChannel(
+  companyId: string,
+  payload: { type?: 'custom' | 'dm'; name?: string; targetUserId?: string; targetName?: string },
+  token: string
+): Promise<{ success: boolean; channel?: TeamChatChannel; existing?: boolean; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/chat/channels`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to create channel' };
+  }
+}
+
+export async function fetchTeamChatMessages(
+  companyId: string,
+  channelId: string,
+  token: string,
+  limit = 100
+): Promise<{ success: boolean; messages?: TeamChatMessage[]; channel?: TeamChatChannel; error?: string }> {
+  try {
+    const res = await fetch(
+      `${API_BASE}/api/companies/${companyId}/chat/channels/${channelId}/messages?limit=${limit}`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to load messages' };
+  }
+}
+
+export async function sendTeamChatMessage(
+  companyId: string,
+  channelId: string,
+  content: string,
+  token: string
+): Promise<{ success: boolean; message?: TeamChatMessage; error?: string }> {
+  try {
+    const res = await fetch(
+      `${API_BASE}/api/companies/${companyId}/chat/channels/${channelId}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ content }),
+      }
+    );
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to send message' };
+  }
+}
+
+export async function sendTeamChatTyping(
+  companyId: string,
+  channelId: string,
+  token: string
+): Promise<void> {
+  try {
+    await fetch(`${API_BASE}/api/companies/${companyId}/chat/channels/${channelId}/typing`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    // Non-critical typing indicator
+  }
+}
+
+export async function deleteTeamChatChannel(
+  companyId: string,
+  channelId: string,
+  token: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/companies/${companyId}/chat/channels/${channelId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to delete channel' };
+  }
+}

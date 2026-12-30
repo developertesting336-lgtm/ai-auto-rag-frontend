@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState, useRef } from 'react';
 import Link from 'next/link';
 import { toast } from '../../components/Toast';
+import TeamChatPanel from '../../components/TeamChatPanel';
 import { useAppDispatch, useAppSelector, useAppStore } from '../../lib/store/hooks';
 import {
   setUser as setReduxUser,
@@ -790,7 +791,7 @@ function IconLayers({ className = '' }: { className?: string }) {
   );
 }
 
-type NavSection = 'overview' | 'organization' | 'company' | 'members' | 'teams' | 'connected-emails' | 'inbox' | 'chatbot' | 'email' | 'cron-jobs' | 'rules' | 'audit-logs' | 'models' | 'health' | 'apikeys' | 'billing' | 'settings';
+type NavSection = 'overview' | 'organization' | 'company' | 'members' | 'teams' | 'connected-emails' | 'inbox' | 'teamchat' | 'chatbot' | 'email' | 'cron-jobs' | 'rules' | 'audit-logs' | 'models' | 'health' | 'apikeys' | 'billing' | 'settings';
 
 const VALID_NAV_SECTIONS: NavSection[] = [
   'overview',
@@ -800,6 +801,7 @@ const VALID_NAV_SECTIONS: NavSection[] = [
   'teams',
   'connected-emails',
   'inbox',
+  'teamchat',
   'chatbot',
   'email',
   'cron-jobs',
@@ -1021,6 +1023,15 @@ export default function DashboardPage() {
   const [crmSidebarOpen, setCrmSidebarOpen] = useState(true);
   const [crmProfile, setCrmProfile] = useState<CustomerCrmProfile | null>(null);
   const [loadingCrmProfile, setLoadingCrmProfile] = useState(false);
+  const [teamChatUnread, setTeamChatUnread] = useState(0);
+  const [teamChatEvent, setTeamChatEvent] = useState<{
+    seq: number;
+    type: 'message' | 'typing' | 'channel_created' | 'channel_deleted';
+    payload: any;
+  } | null>(null);
+  const teamChatSeqRef = useRef(0);
+  const currentSectionRef = useRef<NavSection>('overview');
+  const currentUserIdRef = useRef<string | undefined>(undefined);
   const [myPermissions, setMyPermissions] = useState<Record<string, boolean> | null>(null);
   const [inboxBucketFilter, setInboxBucketFilter] = useState<'all' | 'unassigned' | 'assigned' | 'waiting' | 'resolved'>('all');
   const [assigningMail, setAssigningMail] = useState(false);
@@ -1557,6 +1568,17 @@ export default function DashboardPage() {
     selectedCompanyMailIdRef.current = selectedCompanyMail?.id || null;
   }, [selectedCompanyMail?.id]);
 
+  useEffect(() => {
+    currentSectionRef.current = currentSection;
+    if (currentSection === 'teamchat') {
+      setTeamChatUnread(0);
+    }
+  }, [currentSection]);
+
+  useEffect(() => {
+    currentUserIdRef.current = user?.id;
+  }, [user?.id]);
+
   // Live Real-Time Server-Sent Events (SSE) for instant emails, assignments, status changes, notes, and collision detection
   useEffect(() => {
     if (!token || !company?.id) return;
@@ -1647,6 +1669,51 @@ export default function DashboardPage() {
           ...prev,
           [data.mailId]: Array.isArray(data.viewers) ? data.viewers : [],
         }));
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    es.addEventListener('team_chat_message', (ev: MessageEvent) => {
+      try {
+        const data = JSON.parse(ev.data);
+        teamChatSeqRef.current += 1;
+        setTeamChatEvent({ seq: teamChatSeqRef.current, type: 'message', payload: data });
+        const senderId = data?.message?.sender_id;
+        if (currentSectionRef.current !== 'teamchat' && senderId && senderId !== currentUserIdRef.current) {
+          setTeamChatUnread((prev) => prev + 1);
+          toast.info(`${data?.message?.sender_name || 'Teammate'}: ${String(data?.message?.content || '').slice(0, 60)}`);
+        }
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    es.addEventListener('team_chat_typing', (ev: MessageEvent) => {
+      try {
+        const data = JSON.parse(ev.data);
+        teamChatSeqRef.current += 1;
+        setTeamChatEvent({ seq: teamChatSeqRef.current, type: 'typing', payload: data });
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    es.addEventListener('team_chat_channel_created', (ev: MessageEvent) => {
+      try {
+        const data = JSON.parse(ev.data);
+        teamChatSeqRef.current += 1;
+        setTeamChatEvent({ seq: teamChatSeqRef.current, type: 'channel_created', payload: data });
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    es.addEventListener('team_chat_channel_deleted', (ev: MessageEvent) => {
+      try {
+        const data = JSON.parse(ev.data);
+        teamChatSeqRef.current += 1;
+        setTeamChatEvent({ seq: teamChatSeqRef.current, type: 'channel_deleted', payload: data });
       } catch {
         // ignore malformed event
       }
@@ -4889,6 +4956,35 @@ export default function DashboardPage() {
                   </div>
                 </button>
               </>
+            )}
+
+            {company && (
+              <button
+                onClick={() => {
+                  setCurrentSection('teamchat');
+                  setTeamChatUnread(0);
+                  setSidebarOpen(false);
+                }}
+                className={`w-full h-9 px-2.5 rounded-md flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
+                  currentSection === 'teamchat'
+                    ? 'bg-zinc-800 text-white shadow-xs'
+                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 truncate">
+                  <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                    <IconMessageSquare className={currentSection === 'teamchat' ? 'text-zinc-100' : 'text-zinc-400'} />
+                  </div>
+                  <span className="truncate">Team Chat</span>
+                </div>
+                {teamChatUnread > 0 ? (
+                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-indigo-600 text-white shrink-0 ml-2">
+                    {teamChatUnread}
+                  </span>
+                ) : (
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 ml-2" />
+                )}
+              </button>
             )}
 
             {hasPermission('connected_emails') && currentCompanyRole === 'owner' && (
@@ -9149,7 +9245,7 @@ export default function DashboardPage() {
                             required={!editingUnipileAccount}
                             placeholder={
                               editingUnipileAccount
-                                ? `Current: ${editingUnipileAccount.api_key_hint}`
+                                ? 'Leave blank to keep existing key'
                                 : 'Paste Unipile API Key'
                             }
                             value={unipileAccountForm.unipile_api_key}
@@ -13240,17 +13336,11 @@ export default function DashboardPage() {
                       </div>
 
                       {/* Credentials & Prompt Details Row */}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs font-mono">
                         <div className="p-2.5 rounded-lg bg-zinc-950/60 border border-zinc-800/60">
                           <span className="text-[10px] text-zinc-500 uppercase block">Unipile Account ID</span>
                           <span className="text-zinc-300 font-semibold truncate block mt-0.5">
                             {camp.unipile_account_id || 'Not configured'}
-                          </span>
-                        </div>
-                        <div className="p-2.5 rounded-lg bg-zinc-950/60 border border-zinc-800/60">
-                          <span className="text-[10px] text-zinc-500 uppercase block">Unipile API Key</span>
-                          <span className="text-zinc-300 font-semibold truncate block mt-0.5">
-                            {camp.unipile_key_hint || (camp.unipile_account_id ? 'Configured & Encrypted' : 'Not set')}
                           </span>
                         </div>
                         <div className="p-2.5 rounded-lg bg-zinc-950/60 border border-zinc-800/60">
@@ -13785,16 +13875,11 @@ export default function DashboardPage() {
               {/* Header Title Section */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
                 <div className="flex-1 min-w-0 pr-4">
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
-                      AI Models & Inference Providers
-                    </h1>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-400 border border-emerald-800/80 font-medium whitespace-nowrap shrink-0">
-                      🔒 AES-256 (KEYS_HASH)
-                    </span>
-                  </div>
-                  <p className="text-xs text-zinc-400 mt-1 max-w-2xl leading-relaxed">
-                    Universal AI Model Support: Connect any AI model or provider (Google Gemini, OpenAI, Claude, Groq, DeepSeek, Mistral, OpenRouter, or Custom API). Select them dynamically in your Unipile Email Campaigns and Chatbots.
+                  <h1 className="text-xl font-semibold text-zinc-100">
+                    AI Models
+                  </h1>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    Manage AI models for campaigns and chatbots.
                   </p>
                 </div>
 
@@ -13829,15 +13914,10 @@ export default function DashboardPage() {
               </div>
 
               {/* Status / Security Banner */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800/80 space-y-1">
                   <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">Models</span>
                   <div className="text-xl font-bold text-zinc-100 font-mono">{aiModels.length}</div>
-                </div>
-
-                <div className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800/80 space-y-1">
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">Providers</span>
-                  <div className="text-xs font-semibold text-indigo-300 mt-1">Gemini · OpenAI · Claude · Groq · DeepSeek</div>
                 </div>
 
                 <div className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800/80 space-y-1">
@@ -13893,7 +13973,6 @@ export default function DashboardPage() {
                         <tr className="border-b border-zinc-800/80 bg-zinc-950/60 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
                           <th className="py-3 px-4">Model</th>
                           <th className="py-3 px-4">Provider</th>
-                          <th className="py-3 px-4">API Key</th>
                           <th className="py-3 px-4">Temp</th>
                           <th className="py-3 px-4">Status</th>
                           <th className="py-3 px-4">Added</th>
@@ -13931,9 +14010,6 @@ export default function DashboardPage() {
                               >
                                 {model.provider}
                               </span>
-                            </td>
-                            <td className="py-3.5 px-4 font-mono text-[11px] text-zinc-300 select-all whitespace-nowrap">
-                              {model.key_hint}
                             </td>
                             <td className="py-3.5 px-4 font-mono text-[11px] text-zinc-300 whitespace-nowrap">
                               {model.temperature ?? 0.7}
@@ -14068,7 +14144,7 @@ export default function DashboardPage() {
                         <input
                           type="password"
                           required={!editingAiModel}
-                          placeholder={editingAiModel ? `Current: ${editingAiModel.key_hint}` : 'Paste API Key (e.g. AQ.A... or sk-...)'}
+                          placeholder={editingAiModel ? 'Leave blank to keep existing key' : 'Paste API Key'}
                           value={aiModelForm.api_key}
                           onChange={(e) => setAiModelForm({ ...aiModelForm, api_key: e.target.value })}
                           className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
@@ -14476,7 +14552,6 @@ export default function DashboardPage() {
                               </div>
 
                               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400 font-mono">
-                                <span>Key Hint: <span className="text-zinc-300">{m.key_hint || 'sk-••••'}</span></span>
                                 {m.health?.latency_ms !== null && m.health?.latency_ms !== undefined && (
                                   <span>Latency: <span className={isHealthy ? 'text-emerald-400' : 'text-zinc-300'}>{m.health.latency_ms}ms</span></span>
                                 )}
@@ -15986,6 +16061,20 @@ export default function DashboardPage() {
                 </div>
               )}
             </div>
+          )}
+
+          {/* =========================================================================
+              VIEW: REAL-TIME TEAM CHAT
+          ========================================================================= */}
+          {currentSection === 'teamchat' && company && token && (
+            <TeamChatPanel
+              companyId={company.id}
+              companyName={company.name}
+              token={token}
+              currentUserId={user?.id}
+              currentUserRole={currentCompanyRole || 'employee'}
+              incomingEvent={teamChatEvent}
+            />
           )}
 
           {/* =========================================================================
